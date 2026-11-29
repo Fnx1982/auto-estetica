@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Orçamentos</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap">
+  <link rel="stylesheet" href="css/estilo.css">
+</head>
+<body>
+  <div class="app">
+    <main class="conteudo" id="conteudo">
+      <div id="msg" class="msg"></div>
+    </main>
+  </div>
+
+  <script src="js/config.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/layout.js"></script>
+  <script src="js/carro.js"></script>
+  <script src="js/veiculo.js"></script>
+  <script src="js/seletor.js"></script>
+  <script>
+    const ST = { rascunho: 'Rascunho', enviado: 'Enviado', aprovado: 'Aprovado', recusado: 'Recusado' };
+    const FORMAS = [['pix', 'PIX'], ['dinheiro', 'Dinheiro'], ['debito', 'Débito'], ['credito', 'Crédito']];
+    const raiz = document.getElementById('conteudo');
+    const msgGeral = () => document.getElementById('msg');
+    let empresa = null, usuario = null, config = null;
+
+    function cabecalho(titulo, sub, ...acoes) {
+      return el('div', { class: 'cabecalho acoes', style: 'justify-content:space-between' },
+        el('div', {}, el('h1', {}, titulo), sub ? el('p', {}, sub) : null), el('div', { class: 'acoes' }, ...acoes));
+    }
+
+    // ---------- Lista ----------
+    async function telaLista(filtro = '') {
+      const chips = el('div', { class: 'chips' }, [['', 'Todos'], ...Object.entries(ST)].map(([v, t]) =>
+        el('button', { type: 'button', class: 'chip' + (filtro === v ? ' on' : ''), onclick: () => telaLista(v) }, t)));
+      const lista = el('div');
+      raiz.replaceChildren(el('div', { id: 'msg', class: 'msg' }),
+        cabecalho('Orçamentos', 'Pré-orçamentos enviados pelo WhatsApp e respondidos pelo cliente',
+          el('a', { class: 'botao', href: 'orcamentos.html?novo=1', style: 'text-decoration:none' }, '+ Novo orçamento')),
+        el('section', { class: 'card', style: 'display:flex;flex-direction:column;gap:12px' }, chips, lista));
+      try {
+        const itens = await API.req('/api/orcamentos' + (filtro ? '?status=' + filtro : ''));
+        lista.replaceChildren(...(itens.length ? itens.map(o => el('div', { class: 'lista-item' },
+          el('div', {}, el('a', { href: 'orcamentos.html?id=' + o.id }, el('b', {}, `#${o.id} · ${o.cliente_nome}`)),
+            el('small', {}, `${[o.modelo, o.placa].filter(Boolean).join(' · ')} · ${dataHora(o.criado_em)} · válido até ${dataBR(o.validade)}`)),
+          el('div', { class: 'acoes' }, el('b', {}, moeda(o.total)), el('span', { class: 'st ' + o.status }, ST[o.status]))))
+          : [el('div', { class: 'vazio' }, 'Nenhum orçamento.')]));
+      } catch (e) { mostrarMsg(msgGeral(), e.message); }
+    }
+
+    // ---------- Novo ----------
+    async function telaNovo() {
+      const servicos = (await API.req('/api/servicos')).filter(s => s.ativo);
+      let escolhidos = new Set(), forma = 'pix', porte = 'M', simulacao = null;
+      const boxSeletor = el('section', { class: 'card' });
+      const boxServicos = el('div', { style: 'display:flex;flex-direction:column;gap:8px' });
+      const boxFormas = el('div', { class: 'chips' });
+      const extra = el('input', { type: 'number', min: 0, max: 100, step: 0.5, value: 0, style: 'width:100px' });
+      const boxTotais = el('div');
+      const msg = el('div', { class: 'msg' });
+      const btn = el('button', { class: 'botao', type: 'button' }, 'Salvar orçamento');
+
+      raiz.replaceChildren(el('div', { id: 'msg', class: 'msg' }),
+        cabecalho('Novo orçamento', 'O preço segue o porte do veículo, as promoções do dia e a forma de pagamento',
+          el('a', { class: 'botao sec', href: 'orcamentos.html', style: 'text-decoration:none' }, 'Voltar')),
+        el('div', { class: 'linha' },
+          el('div', { class: 'col', style: 'flex:1 1 380px' }, boxSeletor,
+            el('section', { class: 'card' }, el('h2', {}, 'Serviços'), servicos.length ? boxServicos
+              : el('div', { class: 'vazio' }, 'Cadastre os serviços em "Serviços e preços" primeiro.'))),
+          el('section', { class: 'card col', style: 'flex:1 1 340px' },
+            el('h2', { style: 'margin:0' }, 'Pagamento e total'), boxFormas,
+            el('label', { style: 'flex-direction:row;align-items:center;gap:10px' }, 'Desconto extra (%)', extra,
+              usuario.papel === 'admin' ? null : el('span', { class: 'dica' }, `máx. ${config ? config.desconto_max_colab : ''}%`)),
+            boxTotais, msg, btn)));
+
+      const seletor = criarSeletorVeiculo(boxSeletor, { aoMudar: (v) => { porte = (v && v.porte) || 'M'; desenharServicos(); simular(); } });
+
+      function desenharServicos() {
+        boxServicos.replaceChildren(...servicos.map(s => {
+          const on = escolhidos.has(s.id);
+          const preco = s['preco_' + porte.toLowerCase()];
+          return el('button', { type: 'button', class: 'lista-item', style: `border:1px solid ${on ? 'var(--cor)' : 'var(--borda)'};border-radius:10px;padding:12px;background:${on ? '#F0F9FF' : '#fff'};cursor:pointer;text-align:left;font:inherit;color:inherit`,
+            onclick: () => { on ? escolhidos.delete(s.id) : escolhidos.add(s.id); desenharServicos(); simular(); } },
+            el('div', {}, el('b', {}, (on ? '✓ ' : '') + s.nome), s.promo_hoje ? el('span', { class: 'st alerta', style: 'margin-left:8px' }, `PROMO −${s.promo_percentual}%`) : null,
+              s.descricao ? el('small', {}, s.descricao) : null),
+            el('b', {}, moeda(preco)));
+        }));
+      }
+
+      function desenharFormas() {
+        boxFormas.replaceChildren(...FORMAS.map(([v, t]) => {
+          const pct = config ? config['desconto_' + v] : 0;
+          return el('button', { type: 'button', class: 'chip' + (forma === v ? ' on' : ''), onclick: () => { forma = v; desenharFormas(); simular(); } }, t + (pct ? ` (−${pct}%)` : ''));
+        }));
+      }
+
+      let seq = 0;
+      async function simular() {
+        const meu = ++seq;
+        if (!escolhidos.size) { boxTotais.replaceChildren(el('div', { class: 'vazio' }, 'Escolha os serviços.')); simulacao = null; return; }
+        try {
+          const s = await API.req('/api/orcamentos/simular', { metodo: 'POST', corpo: { servicos: [...escolhidos], porte, forma_pagamento: forma, desconto_extra_pct: extra.value } });
+          if (meu !== seq) return;
+          simulacao = s; limparMsg(msg);
+          boxTotais.replaceChildren(...totaisEl(s), el('div', { class: 'dica' }, 'Porte ' + porte + ' · válido até ' + dataBR(s.validade)));
+        } catch (e) { if (meu === seq) mostrarMsg(msg, e.message); }
+      }
+
+      extra.addEventListener('input', simular);
+      btn.addEventListener('click', async () => {
+        limparMsg(msg); btn.disabled = true;
+        try {
+          const { veiculo } = await seletor.confirmar();
+          if (!escolhidos.size) throw new Error('Escolha pelo menos um serviço.');
+          const o = await API.req('/api/orcamentos', { metodo: 'POST', corpo: {
+            veiculo_id: veiculo.id, ordem_id: param('ordem') || null, servicos: [...escolhidos], forma_pagamento: forma, desconto_extra_pct: extra.value } });
+          history.replaceState(null, '', 'orcamentos.html?id=' + o.id);
+          telaDetalhe(o);
+        } catch (e) { mostrarMsg(msg, e.message); btn.disabled = false; }
+      });
+
+      desenharServicos(); desenharFormas(); simular();
+    }
+
+    function totaisEl(o) {
+      const linhas = [el('div', { class: 'total-linha' }, el('span', {}, 'Subtotal (preço cheio)'), el('span', {}, moeda(o.subtotal)))];
+      if (o.desconto_promo) linhas.push(el('div', { class: 'total-linha verde' }, el('span', {}, 'Promoções'), el('span', {}, '− ' + moeda(o.desconto_promo))));
+      if (o.desconto_pagamento) linhas.push(el('div', { class: 'total-linha verde' }, el('span', {}, 'Desconto da forma de pagamento'), el('span', {}, '− ' + moeda(o.desconto_pagamento))));
+      if (o.desconto_extra) linhas.push(el('div', { class: 'total-linha verde' }, el('span', {}, `Desconto extra (${o.desconto_extra_pct}%)`), el('span', {}, '− ' + moeda(o.desconto_extra))));
+      linhas.push(el('div', { class: 'total-linha grande' }, el('span', {}, 'Total'), el('span', {}, moeda(o.total))));
+      return linhas;
+    }
+
+    // ---------- Detalhe ----------
+    function mensagemWhats(o) {
+      const link = new URL('orcamento.html?t=' + o.token, location.href).href;
+      const forma = (FORMAS.find(f => f[0] === o.forma_pagamento) || [, ''])[1];
+      const itens = o.itens.map(i => i.promo ? `• ${i.nome} — ~${moeda(i.preco_cheio)}~ ${moeda(i.preco_final)} (promo)` : `• ${i.nome} — ${moeda(i.preco_final)}`).join('\n');
+      return `Olá, ${o.cliente_nome.split(' ')[0]}! Aqui é da ${empresa.nome_fantasia}.\n` +
+        `Segue o pré-orçamento do seu ${o.modelo || 'veículo'}${o.placa ? ' (' + o.placa + ')' : ''}:\n\n${itens}\n\n` +
+        `Total no ${forma}: *${moeda(o.total)}*\nVálido até ${dataBR(o.validade)}.\n\nVer detalhes${o.ordem_id ? ', fotos' : ''} e aprovar:\n${link}`;
+    }
+
+    function telaDetalhe(o) {
+      const link = new URL('orcamento.html?t=' + o.token, location.href).href;
+      const msg = el('div', { class: 'msg' });
+      const acoes = [];
+      if (o.status !== 'aprovado' && o.status !== 'recusado') {
+        if (o.cliente_telefone) {
+          acoes.push(el('a', { class: 'botao whats', href: linkWhats(o.cliente_telefone, mensagemWhats(o)), target: '_blank', rel: 'noopener',
+            onclick: () => API.req('/api/orcamentos/' + o.id + '/enviado', { metodo: 'POST' }).then(n => setTimeout(() => telaDetalhe(n), 800)).catch(() => {}) }, 'Enviar pelo WhatsApp'));
+        } else acoes.push(el('span', { class: 'dica' }, 'Cliente sem telefone cadastrado — copie o link abaixo.'));
+      }
+      acoes.push(el('button', { class: 'botao sec', type: 'button', onclick: async () => {
+        try { await navigator.clipboard.writeText(link); mostrarMsg(msg, 'Link copiado.', 'ok'); } catch { prompt('Copie o link:', link); }
+      } }, 'Copiar link do cliente'));
+      acoes.push(el('a', { class: 'botao sec', href: link, target: '_blank', rel: 'noopener', style: 'text-decoration:none' }, 'Ver como o cliente vê'));
+      if (o.status !== 'aprovado') acoes.push(el('button', { class: 'botao sec', type: 'button', onclick: async () => {
+        if (!confirm('Excluir este orçamento?')) return;
+        try { await API.req('/api/orcamentos/' + o.id, { metodo: 'DELETE' }); location.href = 'orcamentos.html'; } catch (e) { mostrarMsg(msg, e.message); }
+      } }, 'Excluir'));
+
+      raiz.replaceChildren(el('div', { id: 'msg', class: 'msg' }),
+        cabecalho(`Orçamento #${o.id}`, `${o.cliente_nome} · ${[o.marca, o.modelo, o.ano].filter(Boolean).join(' ')} ${o.placa ? '· ' + o.placa : ''} · porte ${o.porte}`,
+          el('a', { class: 'botao sec', href: 'orcamentos.html', style: 'text-decoration:none' }, 'Todos os orçamentos')),
+        el('div', { class: 'linha' },
+          el('section', { class: 'card col', style: 'flex:1.2 1 420px' },
+            el('div', { class: 'acoes', style: 'justify-content:space-between' }, el('h2', { style: 'margin:0' }, 'Serviços'),
+              el('span', { class: 'st ' + o.status }, ST[o.status] + (o.vencido && o.status !== 'aprovado' ? ' · vencido' : ''))),
+            ...o.itens.map(i => el('div', { class: 'lista-item' }, el('span', {}, i.nome, i.promo ? el('span', { class: 'st alerta', style: 'margin-left:8px' }, 'PROMO') : null),
+              el('span', {}, i.promo ? el('span', { class: 'riscado' }, moeda(i.preco_cheio)) : null, el('b', {}, moeda(i.preco_final))))),
+            ...totaisEl(o),
+            el('div', { class: 'dica' }, `Pagamento: ${(FORMAS.find(f => f[0] === o.forma_pagamento) || [, ''])[1]} · válido até ${dataBR(o.validade)} · criado ${dataHora(o.criado_em)}` +
+              (o.respondido_em ? ` · respondido ${dataHora(o.respondido_em)}` : '')),
+            o.ordem_id ? el('a', { href: 'ordem.html?id=' + o.ordem_id }, `Ver entrada #${o.ordem_id} (fotos das avarias)`) : null),
+          el('section', { class: 'card col', style: 'flex:1 1 320px' },
+            el('h2', { style: 'margin:0' }, 'Enviar ao cliente'),
+            el('div', { class: 'dica', style: 'font-size:14px' }, 'O WhatsApp abre com a mensagem pronta. O cliente aprova pelo link, e o status muda aqui sozinho.'),
+            el('pre', { style: 'white-space:pre-wrap;background:#F6F7F9;border-radius:10px;padding:12px;font:13px/1.5 Inter,sans-serif;margin:0' }, mensagemWhats(o)),
+            el('div', { class: 'acoes' }, ...acoes), msg)));
+    }
+
+    (async () => {
+      try {
+        ({ usuario, empresa } = await montarLayout('orcamentos'));
+        config = await API.req('/api/config');
+        if (param('id')) telaDetalhe(await API.req('/api/orcamentos/' + param('id')));
+        else if (param('novo') || param('veiculo')) await telaNovo();
+        else await telaLista();
+      } catch (e) { mostrarMsg(msgGeral(), e.message); }
+    })();
+  </script>
+</body>
+</html>

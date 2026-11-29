@@ -72,6 +72,71 @@ function iniciais(nome) {
   return String(nome || '?').split(/\s+/).filter(Boolean).slice(0, 2).map(p => p[0].toUpperCase()).join('');
 }
 
+// ---------- Formatação ----------
+function moeda(v) {
+  return Number(v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+}
+
+// Datas do banco vêm em UTC ("2026-11-25 23:10:00")
+function dataHora(s) {
+  if (!s) return '';
+  const d = new Date(s.replace(' ', 'T') + 'Z');
+  return d.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+}
+
+// "2026-12-02" -> "02/12/2026"
+function dataBR(s) {
+  return s ? s.split('-').reverse().join('/') : '';
+}
+
+function veiculoTexto(v) {
+  return [v.marca, v.modelo, v.ano].filter(Boolean).join(' ') + (v.placa ? ' · ' + v.placa : '');
+}
+
+// Telefone brasileiro -> número para wa.me (55 + DDD + número)
+function foneWhats(tel) {
+  let d = String(tel || '').replace(/\D/g, '');
+  if (!d) return '';
+  if (d.length <= 11) d = '55' + d;
+  return d;
+}
+
+function linkWhats(tel, msg) {
+  const n = foneWhats(tel);
+  return 'https://wa.me/' + n + '?text=' + encodeURIComponent(msg);
+}
+
+function param(nome) {
+  return new URLSearchParams(location.search).get(nome);
+}
+
+// ---------- Imagens ----------
+// Fotos exigem login, então são baixadas com o token e mostradas como blob.
+async function imagemProtegida(caminho) {
+  const r = await fetch(window.API_URL + caminho, { headers: { Authorization: 'Bearer ' + API.token() } });
+  if (!r.ok) throw new Error('Não foi possível carregar a foto.');
+  return URL.createObjectURL(await r.blob());
+}
+
+// Reduz a foto do celular (até 1600 px, JPG) antes de enviar.
+function comprimirImagem(arquivo, max = 1600, qualidade = 0.82) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(arquivo);
+    const img = new Image();
+    img.onload = () => {
+      const escala = Math.min(1, max / Math.max(img.width, img.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.width * escala);
+      c.height = Math.round(img.height * escala);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      c.toBlob(b => (b ? resolve(b) : reject(new Error('Falha ao processar a foto.'))), 'image/jpeg', qualidade);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Arquivo de imagem inválido.')); };
+    img.src = url;
+  });
+}
+
 function logoEl(empresa) {
   const box = el('div', { class: 'marca-logo' });
   if (empresa.logo_key) box.append(el('img', { src: API.arquivoUrl(empresa.logo_key), alt: empresa.nome_fantasia }));

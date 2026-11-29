@@ -1,5 +1,7 @@
 // ============================================================
-// Auto Estética — API (Cloudflare Worker) — etapa 1
+// Auto Estética — API (Cloudflare Worker) — etapa 2
+// Login, empresa, colaboradores, serviços/promoções, clientes/veículos,
+// entrada de veículo com avarias e fotos, pátio, orçamentos e estoque.
 // Vínculos (Settings > Bindings):
 //   DB        -> banco D1 "auto-estetica-db"            (obrigatório)
 //   ARQUIVOS  -> bucket R2 "auto-estetica-arquivos"     (para a logo)
@@ -51,7 +53,17 @@ async function rotear(req, env) {
   if (p === '/api/login' && m === 'POST') return login(req, env);
   if (p.startsWith('/api/arquivos/') && m === 'GET') return arquivo(p, env);
 
+  // página pública do orçamento (cliente abre pelo link do WhatsApp, sem login)
+  const pub = p.match(/^\/api\/publico\/orcamentos\/([a-f0-9]{48})(?:\/(resposta|fotos\/(\d+)))?$/);
+  if (pub) {
+    if (!pub[2] && m === 'GET') return orcamentoPublico(env, pub[1]);
+    if (pub[2] === 'resposta' && m === 'POST') return responderOrcamento(req, env, pub[1]);
+    if (pub[3] && m === 'GET') return fotoPublica(env, pub[1], Number(pub[3]));
+  }
+
   const eu = await autenticar(req, env);
+  const r = await rotasGestao(req, env, eu, p, m);
+  if (r) return r;
 
   if (p === '/api/logout' && m === 'POST') return logout(eu, env);
   if (p === '/api/me' && m === 'GET') return json({ usuario: publico(eu), empresa: await lerEmpresa(env) });
@@ -278,6 +290,597 @@ async function editarUsuario(req, env, eu, id) {
   if (b.senha) ops.push(env.DB.prepare('DELETE FROM tentativas_login WHERE usuario = ?').bind(alvo.usuario));
   await env.DB.batch(ops);
   return listarUsuarios(env);
+}
+
+// ============================================================
+// ETAPA 2 — operação do lava-car
+// ============================================================
+const FOTO_MAX_BYTES = 5 * 1024 * 1024;
+const FORMAS_PAGAMENTO = ['pix', 'dinheiro', 'debito', 'credito'];
+const STATUS_ORDEM = ['fila', 'execucao', 'pronto', 'entregue', 'cancelado'];
+
+async function rotasGestao(req, env, eu, p, m) {
+  let x;
+  // Configuração de descontos
+  if (p === '/api/config' && m === 'GET') return json(await lerConfig(env));
+  if (p === '/api/config' && m === 'PUT') { exigirAdmin(eu); return salvarConfig(req, env); }
+
+  // Serviços
+  if (p === '/api/servicos' && m === 'GET') return listarServicos(env);
+  if (p === '/api/servicos' && m === 'POST') { exigirAdmin(eu); return salvarServico(req, env, null); }
+  if ((x = p.match(/^\/api\/servicos\/(\d+)$/)) && m === 'PUT') { exigirAdmin(eu); return salvarServico(req, env, Number(x[1])); }
+
+  // Colaboradores (lista simples para selects)
+  if (p === '/api/colaboradores' && m === 'GET') {
+    const r = await env.DB.prepare('SELECT id, nome FROM usuarios WHERE ativo = 1 ORDER BY nome').all();
+    return json(r.results);
+  }
+
+  // Clientes e veículos
+  if (p === '/api/clientes' && m === 'GET') return listarClientes(env, new URL(req.url).searchParams.get('q') || '');
+  if (p === '/api/clientes' && m === 'POST') return salvarCliente(req, env, null);
+  if ((x = p.match(/^\/api\/clientes\/(\d+)$/))) {
+    if (m === 'GET') return detalheCliente(env, Number(x[1]));
+    if (m === 'PUT') return salvarCliente(req, env, Number(x[1]));
+  }
+  if ((x = p.match(/^\/api\/clientes\/(\d+)\/veiculos$/)) && m === 'POST') return salvarVeiculo(req, env, Number(x[1]), null);
+  if ((x = p.match(/^\/api\/veiculos\/(\d+)$/)) && m === 'PUT') return salvarVeiculo(req, env, null, Number(x[1]));
+
+  // Ordens (entrada de veículo / pátio)
+  if (p === '/api/ordens' && m === 'GET') return listarOrdens(env, new URL(req.url).searchParams.get('status') || 'abertas');
+  if (p === '/api/ordens' && m === 'POST') return criarOrdem(req, env, eu);
+  if ((x = p.match(/^\/api\/ordens\/(\d+)$/))) {
+    if (m === 'GET') return json(await detalheOrdem(env, Number(x[1])));
+    if (m === 'PUT') return editarOrdem(req, env, Number(x[1]));
+  }
+  if ((x = p.match(/^\/api\/ordens\/(\d+)\/avarias$/)) && m === 'POST') return criarAvaria(req, env, Number(x[1]));
+  if ((x = p.match(/^\/api\/avarias\/(\d+)$/)) && m === 'DELETE') return excluirAvaria(env, Number(x[1]));
+  if ((x = p.match(/^\/api\/avarias\/(\d+)\/fotos$/)) && m === 'POST') return enviarFoto(req, env, Number(x[1]));
+  if ((x = p.match(/^\/api\/fotos\/(\d+)$/))) {
+    if (m === 'GET') return servirFoto(env, Number(x[1]));
+    if (m === 'DELETE') return excluirFoto(env, Number(x[1]));
+  }
+
+  // Orçamentos
+  if (p === '/api/orcamentos' && m === 'GET') return listarOrcamentos(env, new URL(req.url).searchParams.get('status') || '');
+  if (p === '/api/orcamentos/simular' && m === 'POST') return simularOrcamento(req, env, eu);
+  if (p === '/api/orcamentos' && m === 'POST') return criarOrcamento(req, env, eu);
+  if ((x = p.match(/^\/api\/orcamentos\/(\d+)$/))) {
+    if (m === 'GET') return json(await detalheOrcamento(env, 'o.id = ?', Number(x[1])));
+    if (m === 'DELETE') return excluirOrcamento(env, Number(x[1]));
+  }
+  if ((x = p.match(/^\/api\/orcamentos\/(\d+)\/enviado$/)) && m === 'POST') {
+    await env.DB.prepare("UPDATE orcamentos SET status = 'enviado' WHERE id = ? AND status = 'rascunho'").bind(Number(x[1])).run();
+    return json(await detalheOrcamento(env, 'o.id = ?', Number(x[1])));
+  }
+
+  // Estoque
+  if (p === '/api/produtos' && m === 'GET') return listarProdutos(env);
+  if (p === '/api/produtos' && m === 'POST') { exigirAdmin(eu); return salvarProduto(req, env, null); }
+  if ((x = p.match(/^\/api\/produtos\/(\d+)$/)) && m === 'PUT') { exigirAdmin(eu); return salvarProduto(req, env, Number(x[1])); }
+  if ((x = p.match(/^\/api\/produtos\/(\d+)\/movimentos$/)) && m === 'POST') return movimentarEstoque(req, env, eu, Number(x[1]));
+
+  // Painel
+  if (p === '/api/painel' && m === 'GET') return painel(env);
+
+  return null;
+}
+
+// ---------------- Datas (horário de Brasília) ----------------
+function hojeSP(somaDias = 0) {
+  const d = new Date(Date.now() + somaDias * 86400000);
+  const data = d.toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+  const dow = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+    .indexOf(d.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'America/Sao_Paulo' }));
+  return { data, dow };
+}
+
+// ---------------- Configuração ----------------
+async function lerConfig(env) {
+  return await env.DB.prepare('SELECT * FROM config WHERE id = 1').first();
+}
+
+async function salvarConfig(req, env) {
+  const b = await corpo(req);
+  const campos = ['desconto_pix', 'desconto_dinheiro', 'desconto_debito', 'desconto_credito', 'desconto_max_colab', 'validade_dias', 'promo_acumula'];
+  const sets = [], vals = [];
+  for (const c of campos) {
+    if (!(c in b)) continue;
+    let v = Number(b[c]);
+    if (c === 'promo_acumula') v = b[c] ? 1 : 0;
+    else if (!Number.isFinite(v) || v < 0 || v > (c === 'validade_dias' ? 90 : 100)) throw erro(400, `Valor inválido em ${c}.`);
+    sets.push(`${c} = ?`); vals.push(c === 'validade_dias' ? Math.round(v) : v);
+  }
+  if (!sets.length) throw erro(400, 'Nada para salvar.');
+  await env.DB.prepare(`UPDATE config SET ${sets.join(', ')} WHERE id = 1`).bind(...vals).run();
+  return json(await lerConfig(env));
+}
+
+// ---------------- Serviços ----------------
+function promoHoje(s, hoje) {
+  if (!s.promo_ativa || !(s.promo_percentual > 0)) return false;
+  if (s.promo_inicio && hoje.data < s.promo_inicio) return false;
+  if (s.promo_fim && hoje.data > s.promo_fim) return false;
+  if (s.promo_dias && !String(s.promo_dias).includes(String(hoje.dow))) return false;
+  return true;
+}
+
+async function listarServicos(env) {
+  const r = await env.DB.prepare('SELECT * FROM servicos ORDER BY ativo DESC, nome').all();
+  const hoje = hojeSP();
+  return json(r.results.map(s => ({ ...s, promo_hoje: promoHoje(s, hoje) })));
+}
+
+async function salvarServico(req, env, id) {
+  const b = await corpo(req);
+  const preco = (v, n) => {
+    const x = Number(v);
+    if (!Number.isFinite(x) || x < 0 || x > 1e6) throw erro(400, `Preço ${n} inválido.`);
+    return Math.round(x * 100) / 100;
+  };
+  const data = (v) => {
+    if (!v) return null;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) throw erro(400, 'Data inválida.');
+    return v;
+  };
+  const pct = Number(b.promo_percentual || 0);
+  if (!Number.isFinite(pct) || pct < 0 || pct >= 100) throw erro(400, 'Desconto da promoção deve ficar entre 0 e 99%.');
+  const dias = String(b.promo_dias || '').replace(/[^0-6]/g, '').split('').filter((c, i, a) => a.indexOf(c) === i).join('');
+  const vals = [
+    texto(b.nome, 80, 'Nome do serviço'),
+    String(b.descricao || '').trim().slice(0, 200) || null,
+    b.duracao_min ? Math.max(0, Math.round(Number(b.duracao_min)) || 0) : null,
+    preco(b.preco_p, 'P'), preco(b.preco_m, 'M'), preco(b.preco_g, 'G'),
+    b.ativo === false || b.ativo === 0 ? 0 : 1,
+    b.promo_ativa ? 1 : 0, pct, data(b.promo_inicio), data(b.promo_fim), dias || null,
+    String(b.promo_rotulo || '').trim().slice(0, 60) || null
+  ];
+  if (id) {
+    const r = await env.DB.prepare(
+      `UPDATE servicos SET nome = ?, descricao = ?, duracao_min = ?, preco_p = ?, preco_m = ?, preco_g = ?, ativo = ?,
+       promo_ativa = ?, promo_percentual = ?, promo_inicio = ?, promo_fim = ?, promo_dias = ?, promo_rotulo = ? WHERE id = ?`
+    ).bind(...vals, id).run();
+    if (!r.meta.changes) throw erro(404, 'Serviço não encontrado.');
+  } else {
+    await env.DB.prepare(
+      `INSERT INTO servicos (nome, descricao, duracao_min, preco_p, preco_m, preco_g, ativo, promo_ativa, promo_percentual,
+       promo_inicio, promo_fim, promo_dias, promo_rotulo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(...vals).run();
+  }
+  return listarServicos(env);
+}
+
+// ---------------- Clientes e veículos ----------------
+async function listarClientes(env, q) {
+  q = q.trim();
+  let r;
+  if (q) {
+    const like = `%${q.replace(/[%_]/g, '')}%`;
+    const placa = `%${q.replace(/[^a-zA-Z0-9]/g, '').toUpperCase()}%`;
+    const fone = q.replace(/\D/g, '');
+    r = await env.DB.prepare(
+      `SELECT DISTINCT c.id, c.nome, c.telefone FROM clientes c LEFT JOIN veiculos v ON v.cliente_id = c.id
+       WHERE c.nome LIKE ? OR v.placa LIKE ? OR (? <> '' AND REPLACE(REPLACE(REPLACE(REPLACE(c.telefone,'(',''),')',''),'-',''),' ','') LIKE ?)
+       ORDER BY c.nome LIMIT 50`
+    ).bind(like, placa, fone, `%${fone}%`).all();
+  } else {
+    r = await env.DB.prepare('SELECT id, nome, telefone FROM clientes ORDER BY id DESC LIMIT 50').all();
+  }
+  const ids = r.results.map(c => c.id);
+  const veic = ids.length
+    ? (await env.DB.prepare(`SELECT * FROM veiculos WHERE cliente_id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all()).results
+    : [];
+  return json(r.results.map(c => ({ ...c, veiculos: veic.filter(v => v.cliente_id === c.id) })));
+}
+
+async function detalheCliente(env, id) {
+  const c = await env.DB.prepare('SELECT * FROM clientes WHERE id = ?').bind(id).first();
+  if (!c) throw erro(404, 'Cliente não encontrado.');
+  const v = await env.DB.prepare('SELECT * FROM veiculos WHERE cliente_id = ? ORDER BY id').bind(id).all();
+  const o = await env.DB.prepare(
+    `SELECT o.id, o.status, o.entrada_em, v.modelo, v.placa FROM ordens o JOIN veiculos v ON v.id = o.veiculo_id
+     WHERE o.cliente_id = ? ORDER BY o.id DESC LIMIT 20`
+  ).bind(id).all();
+  return json({ ...c, veiculos: v.results, ordens: o.results });
+}
+
+async function salvarCliente(req, env, id) {
+  const b = await corpo(req);
+  const vals = [
+    texto(b.nome, 80, 'Nome'),
+    String(b.telefone || '').trim().slice(0, 20) || null,
+    String(b.email || '').trim().slice(0, 120) || null,
+    String(b.observacoes || '').trim().slice(0, 500) || null
+  ];
+  let novoId = id;
+  if (id) {
+    const r = await env.DB.prepare('UPDATE clientes SET nome = ?, telefone = ?, email = ?, observacoes = ? WHERE id = ?').bind(...vals, id).run();
+    if (!r.meta.changes) throw erro(404, 'Cliente não encontrado.');
+  } else {
+    const r = await env.DB.prepare('INSERT INTO clientes (nome, telefone, email, observacoes) VALUES (?, ?, ?, ?)').bind(...vals).run();
+    novoId = r.meta.last_row_id;
+  }
+  return detalheCliente(env, novoId);
+}
+
+function dadosVeiculo(b) {
+  const porte = ['P', 'M', 'G'].includes(b.porte) ? b.porte : 'M';
+  const carroceria = ['hatch', 'sedan', 'suv', 'picape'].includes(b.carroceria) ? b.carroceria : 'sedan';
+  const placa = String(b.placa || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 7) || null;
+  const marca = String(b.marca || '').trim().slice(0, 60) || null;
+  const modelo = String(b.modelo || '').trim().slice(0, 120) || null;
+  if (!modelo && !placa) throw erro(400, 'Informe ao menos o modelo ou a placa do veículo.');
+  return [marca, modelo, String(b.ano || '').trim().slice(0, 10) || null, placa, String(b.cor || '').trim().slice(0, 30) || null, porte, carroceria];
+}
+
+async function salvarVeiculo(req, env, clienteId, id) {
+  const b = await corpo(req);
+  const vals = dadosVeiculo(b);
+  const placa = vals[3];
+  if (placa) {
+    const dup = await env.DB.prepare(
+      'SELECT v.id, c.nome FROM veiculos v JOIN clientes c ON c.id = v.cliente_id WHERE v.placa = ? AND v.id <> ?'
+    ).bind(placa, id || 0).first();
+    if (dup) throw erro(409, `A placa ${placa} já está cadastrada para ${dup.nome}. Busque esse cliente em vez de cadastrar de novo.`);
+  }
+  if (id) {
+    const v = await env.DB.prepare('SELECT cliente_id FROM veiculos WHERE id = ?').bind(id).first();
+    if (!v) throw erro(404, 'Veículo não encontrado.');
+    await env.DB.prepare('UPDATE veiculos SET marca = ?, modelo = ?, ano = ?, placa = ?, cor = ?, porte = ?, carroceria = ? WHERE id = ?').bind(...vals, id).run();
+    return detalheCliente(env, v.cliente_id);
+  }
+  const c = await env.DB.prepare('SELECT id FROM clientes WHERE id = ?').bind(clienteId).first();
+  if (!c) throw erro(404, 'Cliente não encontrado.');
+  await env.DB.prepare('INSERT INTO veiculos (cliente_id, marca, modelo, ano, placa, cor, porte, carroceria) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .bind(clienteId, ...vals).run();
+  return detalheCliente(env, clienteId);
+}
+
+// ---------------- Ordens / pátio ----------------
+const SQL_ORDEM = `SELECT o.*, c.nome AS cliente_nome, c.telefone AS cliente_telefone,
+  v.marca, v.modelo, v.ano, v.placa, v.cor, v.porte, v.carroceria, u.nome AS colaborador_nome,
+  (SELECT COUNT(*) FROM avarias a WHERE a.ordem_id = o.id) AS qtd_avarias
+  FROM ordens o JOIN clientes c ON c.id = o.cliente_id JOIN veiculos v ON v.id = o.veiculo_id
+  LEFT JOIN usuarios u ON u.id = o.colaborador_id`;
+
+async function listarOrdens(env, status) {
+  let r;
+  if (status === 'abertas') {
+    r = await env.DB.prepare(`${SQL_ORDEM} WHERE o.status IN ('fila','execucao','pronto') ORDER BY o.id`).all();
+  } else if (STATUS_ORDEM.includes(status)) {
+    r = await env.DB.prepare(`${SQL_ORDEM} WHERE o.status = ? ORDER BY o.id DESC LIMIT 100`).bind(status).all();
+  } else {
+    r = await env.DB.prepare(`${SQL_ORDEM} ORDER BY o.id DESC LIMIT 100`).all();
+  }
+  return json(r.results);
+}
+
+async function detalheOrdem(env, id) {
+  const o = await env.DB.prepare(`${SQL_ORDEM} WHERE o.id = ?`).bind(id).first();
+  if (!o) throw erro(404, 'Entrada não encontrada.');
+  const av = await env.DB.prepare('SELECT * FROM avarias WHERE ordem_id = ? ORDER BY id').bind(id).all();
+  const fotos = await env.DB.prepare(
+    'SELECT f.id, f.avaria_id FROM fotos f JOIN avarias a ON a.id = f.avaria_id WHERE a.ordem_id = ? ORDER BY f.id'
+  ).bind(id).all();
+  const orc = await env.DB.prepare('SELECT id, status, total, criado_em FROM orcamentos WHERE ordem_id = ? ORDER BY id DESC').bind(id).all();
+  return {
+    ...o,
+    avarias: av.results.map(a => ({ ...a, fotos: fotos.results.filter(f => f.avaria_id === a.id).map(f => f.id) })),
+    orcamentos: orc.results
+  };
+}
+
+async function criarOrdem(req, env, eu) {
+  const b = await corpo(req);
+  const v = await env.DB.prepare('SELECT id, cliente_id FROM veiculos WHERE id = ?').bind(Number(b.veiculo_id)).first();
+  if (!v) throw erro(400, 'Escolha o veículo.');
+  const colab = b.colaborador_id ? Number(b.colaborador_id) : null;
+  const r = await env.DB.prepare(
+    'INSERT INTO ordens (cliente_id, veiculo_id, colaborador_id, km, objetos, observacoes, criado_por) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  ).bind(
+    v.cliente_id, v.id, colab,
+    String(b.km || '').trim().slice(0, 20) || null,
+    String(b.objetos || '').trim().slice(0, 300) || null,
+    String(b.observacoes || '').trim().slice(0, 500) || null,
+    eu.id
+  ).run();
+  const ordemId = r.meta.last_row_id;
+  const avarias = Array.isArray(b.avarias) ? b.avarias.slice(0, 60) : [];
+  const criadas = [];
+  for (const a of avarias) {
+    const ra = await env.DB.prepare('INSERT INTO avarias (ordem_id, peca, descricao) VALUES (?, ?, ?)')
+      .bind(ordemId, texto(a.peca, 60, 'Peça'), String(a.descricao || '').trim().slice(0, 200) || null).run();
+    criadas.push({ ref: a.ref ?? null, id: ra.meta.last_row_id });
+  }
+  return json({ ordem: await detalheOrdem(env, ordemId), avarias_criadas: criadas }, 201);
+}
+
+async function editarOrdem(req, env, id) {
+  const b = await corpo(req);
+  const sets = [], vals = [];
+  if ('status' in b) {
+    if (!STATUS_ORDEM.includes(b.status)) throw erro(400, 'Status inválido.');
+    sets.push('status = ?'); vals.push(b.status);
+    sets.push(b.status === 'entregue' ? "saida_em = datetime('now')" : 'saida_em = NULL');
+  }
+  if ('colaborador_id' in b) { sets.push('colaborador_id = ?'); vals.push(b.colaborador_id ? Number(b.colaborador_id) : null); }
+  for (const c of ['km', 'objetos', 'observacoes']) {
+    if (c in b) { sets.push(`${c} = ?`); vals.push(String(b[c] || '').trim().slice(0, 500) || null); }
+  }
+  if (!sets.length) throw erro(400, 'Nada para salvar.');
+  const r = await env.DB.prepare(`UPDATE ordens SET ${sets.join(', ')} WHERE id = ?`).bind(...vals, id).run();
+  if (!r.meta.changes) throw erro(404, 'Entrada não encontrada.');
+  return json(await detalheOrdem(env, id));
+}
+
+async function criarAvaria(req, env, ordemId) {
+  const b = await corpo(req);
+  const o = await env.DB.prepare('SELECT id FROM ordens WHERE id = ?').bind(ordemId).first();
+  if (!o) throw erro(404, 'Entrada não encontrada.');
+  const r = await env.DB.prepare('INSERT INTO avarias (ordem_id, peca, descricao) VALUES (?, ?, ?)')
+    .bind(ordemId, texto(b.peca, 60, 'Peça'), String(b.descricao || '').trim().slice(0, 200) || null).run();
+  return json({ id: r.meta.last_row_id, ordem: await detalheOrdem(env, ordemId) }, 201);
+}
+
+async function excluirAvaria(env, id) {
+  const a = await env.DB.prepare('SELECT ordem_id FROM avarias WHERE id = ?').bind(id).first();
+  if (!a) throw erro(404, 'Avaria não encontrada.');
+  const fotos = await env.DB.prepare('SELECT arquivo_key FROM fotos WHERE avaria_id = ?').bind(id).all();
+  if (env.ARQUIVOS) for (const f of fotos.results) await env.ARQUIVOS.delete(f.arquivo_key);
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM fotos WHERE avaria_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM avarias WHERE id = ?').bind(id)
+  ]);
+  return json(await detalheOrdem(env, a.ordem_id));
+}
+
+async function enviarFoto(req, env, avariaId) {
+  if (!env.ARQUIVOS) throw erro(500, 'Bucket R2 não vinculado ao Worker (binding ARQUIVOS).');
+  const a = await env.DB.prepare('SELECT ordem_id FROM avarias WHERE id = ?').bind(avariaId).first();
+  if (!a) throw erro(404, 'Avaria não encontrada.');
+  const tipos = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+  const tipo = (req.headers.get('Content-Type') || '').split(';')[0].trim();
+  if (!tipos[tipo]) throw erro(400, 'Envie a foto em JPG, PNG ou WEBP.');
+  const dados = await req.arrayBuffer();
+  if (!dados.byteLength) throw erro(400, 'Arquivo vazio.');
+  if (dados.byteLength > FOTO_MAX_BYTES) throw erro(400, 'Foto maior que 5 MB.');
+  const key = `fotos/ordem-${a.ordem_id}/${tokenAleatorio().slice(0, 16)}.${tipos[tipo]}`;
+  await env.ARQUIVOS.put(key, dados, { httpMetadata: { contentType: tipo } });
+  const r = await env.DB.prepare('INSERT INTO fotos (avaria_id, arquivo_key) VALUES (?, ?)').bind(avariaId, key).run();
+  return json({ id: r.meta.last_row_id }, 201);
+}
+
+async function respostaArquivo(env, key) {
+  const obj = env.ARQUIVOS ? await env.ARQUIVOS.get(key) : null;
+  if (!obj) throw erro(404, 'Foto não encontrada.');
+  return new Response(obj.body, {
+    headers: {
+      'Content-Type': obj.httpMetadata?.contentType || 'image/jpeg',
+      'Cache-Control': 'private, max-age=86400',
+      'X-Content-Type-Options': 'nosniff'
+    }
+  });
+}
+
+async function servirFoto(env, id) {
+  const f = await env.DB.prepare('SELECT arquivo_key FROM fotos WHERE id = ?').bind(id).first();
+  if (!f) throw erro(404, 'Foto não encontrada.');
+  return respostaArquivo(env, f.arquivo_key);
+}
+
+async function excluirFoto(env, id) {
+  const f = await env.DB.prepare('SELECT arquivo_key FROM fotos WHERE id = ?').bind(id).first();
+  if (!f) throw erro(404, 'Foto não encontrada.');
+  if (env.ARQUIVOS) await env.ARQUIVOS.delete(f.arquivo_key);
+  await env.DB.prepare('DELETE FROM fotos WHERE id = ?').bind(id).run();
+  return json({ ok: true });
+}
+
+// ---------------- Orçamentos ----------------
+const r2 = (v) => Math.round(v * 100) / 100;
+
+async function calcularOrcamento(env, eu, b) {
+  const cfg = await lerConfig(env);
+  const ids = [...new Set((Array.isArray(b.servicos) ? b.servicos : []).map(Number).filter(Boolean))].slice(0, 30);
+  if (!ids.length) throw erro(400, 'Escolha pelo menos um serviço.');
+  const porte = ['P', 'M', 'G'].includes(b.porte) ? b.porte : 'M';
+  const forma = FORMAS_PAGAMENTO.includes(b.forma_pagamento) ? b.forma_pagamento : 'pix';
+  const extraPct = Math.max(0, Number(b.desconto_extra_pct) || 0);
+  if (extraPct > 100) throw erro(400, 'Desconto extra inválido.');
+  if (eu.papel !== 'admin' && extraPct > cfg.desconto_max_colab) {
+    throw erro(403, `Colaborador pode dar no máximo ${cfg.desconto_max_colab}% de desconto extra.`);
+  }
+  const rows = (await env.DB.prepare(`SELECT * FROM servicos WHERE ativo = 1 AND id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all()).results;
+  if (rows.length !== ids.length) throw erro(400, 'Algum serviço escolhido não existe ou está desativado.');
+  const hoje = hojeSP();
+  const itens = ids.map(id => {
+    const s = rows.find(r => r.id === id);
+    const cheio = s['preco_' + porte.toLowerCase()];
+    const promo = promoHoje(s, hoje);
+    return {
+      servico_id: s.id, nome: s.nome, preco_cheio: cheio, promo: promo ? 1 : 0,
+      promo_rotulo: promo ? (s.promo_rotulo || 'Promoção') : null,
+      preco_final: promo ? r2(cheio * (1 - s.promo_percentual / 100)) : cheio
+    };
+  });
+  const pagPct = cfg['desconto_' + forma] || 0;
+  const subtotal = r2(itens.reduce((a, i) => a + i.preco_cheio, 0));
+  const descPromo = r2(itens.reduce((a, i) => a + (i.preco_cheio - i.preco_final), 0));
+  const basePag = itens.filter(i => !i.promo || cfg.promo_acumula).reduce((a, i) => a + i.preco_final, 0);
+  const descPag = r2(basePag * pagPct / 100);
+  const apos = subtotal - descPromo - descPag;
+  const descExtra = r2(apos * extraPct / 100);
+  return {
+    itens, porte, forma_pagamento: forma, desconto_pagamento_pct: pagPct,
+    subtotal, desconto_promo: descPromo, desconto_pagamento: descPag,
+    desconto_extra_pct: extraPct, desconto_extra: descExtra, total: r2(apos - descExtra),
+    validade: hojeSP(cfg.validade_dias).data
+  };
+}
+
+async function simularOrcamento(req, env, eu) {
+  return json(await calcularOrcamento(env, eu, await corpo(req)));
+}
+
+async function criarOrcamento(req, env, eu) {
+  const b = await corpo(req);
+  const v = await env.DB.prepare('SELECT * FROM veiculos WHERE id = ?').bind(Number(b.veiculo_id)).first();
+  if (!v) throw erro(400, 'Escolha o veículo.');
+  let ordemId = null;
+  if (b.ordem_id) {
+    const o = await env.DB.prepare('SELECT id, veiculo_id FROM ordens WHERE id = ?').bind(Number(b.ordem_id)).first();
+    if (!o || o.veiculo_id !== v.id) throw erro(400, 'Entrada não corresponde ao veículo.');
+    ordemId = o.id;
+  }
+  const c = await calcularOrcamento(env, eu, { ...b, porte: v.porte });
+  const token = tokenAleatorio().slice(0, 48);
+  const r = await env.DB.prepare(
+    `INSERT INTO orcamentos (token, cliente_id, veiculo_id, ordem_id, porte, forma_pagamento, subtotal, desconto_promo,
+     desconto_pagamento, desconto_extra_pct, desconto_extra, total, validade, criado_por)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).bind(token, v.cliente_id, v.id, ordemId, c.porte, c.forma_pagamento, c.subtotal, c.desconto_promo,
+    c.desconto_pagamento, c.desconto_extra_pct, c.desconto_extra, c.total, c.validade, eu.id).run();
+  const id = r.meta.last_row_id;
+  await env.DB.batch(c.itens.map(i =>
+    env.DB.prepare('INSERT INTO orcamento_itens (orcamento_id, servico_id, nome, preco_cheio, preco_final, promo) VALUES (?, ?, ?, ?, ?, ?)')
+      .bind(id, i.servico_id, i.nome, i.preco_cheio, i.preco_final, i.promo)
+  ));
+  return json(await detalheOrcamento(env, 'o.id = ?', id), 201);
+}
+
+async function detalheOrcamento(env, onde, valor) {
+  const o = await env.DB.prepare(
+    `SELECT o.*, c.nome AS cliente_nome, c.telefone AS cliente_telefone, v.marca, v.modelo, v.ano, v.placa, v.cor, v.carroceria
+     FROM orcamentos o JOIN clientes c ON c.id = o.cliente_id JOIN veiculos v ON v.id = o.veiculo_id WHERE ${onde}`
+  ).bind(valor).first();
+  if (!o) throw erro(404, 'Orçamento não encontrado.');
+  const itens = await env.DB.prepare('SELECT nome, preco_cheio, preco_final, promo FROM orcamento_itens WHERE orcamento_id = ? ORDER BY id').bind(o.id).all();
+  o.itens = itens.results;
+  o.vencido = o.validade < hojeSP().data;
+  return o;
+}
+
+async function listarOrcamentos(env, status) {
+  const base = `SELECT o.id, o.status, o.total, o.validade, o.criado_em, o.token, c.nome AS cliente_nome, c.telefone AS cliente_telefone,
+    v.modelo, v.placa FROM orcamentos o JOIN clientes c ON c.id = o.cliente_id JOIN veiculos v ON v.id = o.veiculo_id`;
+  const r = ['rascunho', 'enviado', 'aprovado', 'recusado'].includes(status)
+    ? await env.DB.prepare(`${base} WHERE o.status = ? ORDER BY o.id DESC LIMIT 100`).bind(status).all()
+    : await env.DB.prepare(`${base} ORDER BY o.id DESC LIMIT 100`).all();
+  return json(r.results);
+}
+
+async function excluirOrcamento(env, id) {
+  const o = await env.DB.prepare('SELECT status FROM orcamentos WHERE id = ?').bind(id).first();
+  if (!o) throw erro(404, 'Orçamento não encontrado.');
+  if (o.status === 'aprovado') throw erro(400, 'Orçamento aprovado não pode ser excluído.');
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM orcamento_itens WHERE orcamento_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM orcamentos WHERE id = ?').bind(id)
+  ]);
+  return json({ ok: true });
+}
+
+// Público (sem login): só o que o cliente precisa ver
+async function orcamentoPublico(env, token) {
+  const o = await detalheOrcamento(env, 'o.token = ?', token);
+  const e = await lerEmpresa(env);
+  let avarias = [];
+  if (o.ordem_id) avarias = (await detalheOrdem(env, o.ordem_id)).avarias.map(a => ({ peca: a.peca, descricao: a.descricao, fotos: a.fotos }));
+  return json({
+    empresa: {
+      nome_fantasia: e.nome_fantasia, cor_principal: e.cor_principal, logo_key: e.logo_key, whatsapp: e.whatsapp,
+      endereco: e.endereco, horario: e.horario, chave_pix: e.chave_pix, rodape_orcamento: e.rodape_orcamento
+    },
+    orcamento: {
+      numero: o.id, status: o.status, vencido: o.vencido, validade: o.validade, criado_em: o.criado_em,
+      cliente: String(o.cliente_nome).split(' ')[0],
+      veiculo: [o.marca, o.modelo, o.ano].filter(Boolean).join(' '), placa: o.placa,
+      forma_pagamento: o.forma_pagamento, itens: o.itens, subtotal: o.subtotal, desconto_promo: o.desconto_promo,
+      desconto_pagamento: o.desconto_pagamento, desconto_extra: o.desconto_extra, total: o.total
+    },
+    avarias
+  });
+}
+
+async function responderOrcamento(req, env, token) {
+  const b = await corpo(req);
+  const o = await detalheOrcamento(env, 'o.token = ?', token);
+  if (o.status === 'aprovado' || o.status === 'recusado') throw erro(409, 'Este orçamento já foi respondido.');
+  if (o.vencido) throw erro(410, 'Este orçamento venceu. Peça um novo para a empresa.');
+  await env.DB.prepare("UPDATE orcamentos SET status = ?, respondido_em = datetime('now') WHERE id = ?")
+    .bind(b.aprovar ? 'aprovado' : 'recusado', o.id).run();
+  return orcamentoPublico(env, token);
+}
+
+async function fotoPublica(env, token, fotoId) {
+  const f = await env.DB.prepare(
+    `SELECT f.arquivo_key FROM fotos f JOIN avarias a ON a.id = f.avaria_id JOIN orcamentos o ON o.ordem_id = a.ordem_id
+     WHERE f.id = ? AND o.token = ?`
+  ).bind(fotoId, token).first();
+  if (!f) throw erro(404, 'Foto não encontrada.');
+  return respostaArquivo(env, f.arquivo_key);
+}
+
+// ---------------- Estoque ----------------
+async function listarProdutos(env) {
+  const r = await env.DB.prepare('SELECT * FROM produtos ORDER BY ativo DESC, nome').all();
+  return json(r.results.map(x => ({ ...x, comprar: x.ativo && x.quantidade <= x.minimo, sugestao: Math.max(0, r2(x.ideal - x.quantidade)) })));
+}
+
+async function salvarProduto(req, env, id) {
+  const b = await corpo(req);
+  const num = (v, n) => {
+    const x = Number(v || 0);
+    if (!Number.isFinite(x) || x < 0 || x > 1e7) throw erro(400, `${n} inválido.`);
+    return r2(x);
+  };
+  const vals = [
+    texto(b.nome, 80, 'Nome do produto'),
+    String(b.categoria || '').trim().slice(0, 40) || null,
+    String(b.unidade || '').trim().slice(0, 30) || null,
+    num(b.minimo, 'Mínimo'), num(b.ideal, 'Quantidade ideal'),
+    b.custo === '' || b.custo == null ? null : num(b.custo, 'Custo'),
+    b.ativo === false || b.ativo === 0 ? 0 : 1
+  ];
+  if (id) {
+    const r = await env.DB.prepare('UPDATE produtos SET nome = ?, categoria = ?, unidade = ?, minimo = ?, ideal = ?, custo = ?, ativo = ? WHERE id = ?')
+      .bind(...vals, id).run();
+    if (!r.meta.changes) throw erro(404, 'Produto não encontrado.');
+  } else {
+    await env.DB.prepare('INSERT INTO produtos (nome, categoria, unidade, minimo, ideal, custo, ativo, quantidade) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(...vals, num(b.quantidade, 'Quantidade inicial')).run();
+  }
+  return listarProdutos(env);
+}
+
+async function movimentarEstoque(req, env, eu, id) {
+  const b = await corpo(req);
+  if (!['entrada', 'saida'].includes(b.tipo)) throw erro(400, 'Tipo de movimento inválido.');
+  const q = Number(b.quantidade);
+  if (!Number.isFinite(q) || q <= 0 || q > 1e6) throw erro(400, 'Quantidade inválida.');
+  const p = await env.DB.prepare('SELECT quantidade FROM produtos WHERE id = ?').bind(id).first();
+  if (!p) throw erro(404, 'Produto não encontrado.');
+  if (b.tipo === 'saida' && q > p.quantidade) throw erro(400, `Só há ${p.quantidade} em estoque.`);
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE produtos SET quantidade = quantidade ${b.tipo === 'entrada' ? '+' : '-'} ? WHERE id = ?`).bind(q, id),
+    env.DB.prepare('INSERT INTO movimentos_estoque (produto_id, tipo, quantidade, obs, usuario_id) VALUES (?, ?, ?, ?, ?)')
+      .bind(id, b.tipo, q, String(b.obs || '').trim().slice(0, 200) || null, eu.id)
+  ]);
+  return listarProdutos(env);
+}
+
+// ---------------- Painel ----------------
+async function painel(env) {
+  const [st, orc, comp] = await env.DB.batch([
+    env.DB.prepare("SELECT status, COUNT(*) AS n FROM ordens WHERE status IN ('fila','execucao','pronto') GROUP BY status"),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM orcamentos WHERE status = 'enviado' AND validade >= ?").bind(hojeSP().data),
+    env.DB.prepare('SELECT nome, quantidade, minimo, unidade FROM produtos WHERE ativo = 1 AND quantidade <= minimo ORDER BY nome')
+  ]);
+  const por = Object.fromEntries(st.results.map(r => [r.status, r.n]));
+  return json({
+    fila: por.fila || 0, execucao: por.execucao || 0, pronto: por.pronto || 0,
+    orcamentos_aguardando: orc.results[0].n, comprar: comp.results
+  });
 }
 
 // ---------------- Senhas e tokens ----------------

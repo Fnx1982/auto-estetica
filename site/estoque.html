@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Estoque</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap">
+  <link rel="stylesheet" href="css/estilo.css">
+</head>
+<body>
+  <div class="app">
+    <main class="conteudo">
+      <div class="cabecalho">
+        <h1>Estoque</h1>
+        <p>Dê entrada quando comprar e saída quando usar. Abaixo do mínimo, o produto vai para a lista de compras.</p>
+      </div>
+      <div id="msg" class="msg"></div>
+
+      <div class="linha">
+        <section class="card col" style="flex:2 1 560px">
+          <div class="tabela">
+            <table style="min-width:640px">
+              <thead><tr><th>Produto</th><th>Qtd.</th><th>Mínimo</th><th>Movimentar</th><th>Status</th><th></th></tr></thead>
+              <tbody id="linhas"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <div class="col" style="flex:1 1 300px">
+          <section class="card" style="border-color:#FDBA74">
+            <h2 style="color:#9A3412">Lista de compras (<span id="qtd-compras">0</span>)</h2>
+            <div id="compras"></div>
+            <a class="botao whats" id="enviar-lista" target="_blank" rel="noopener" style="margin-top:12px;width:100%">Enviar lista pelo WhatsApp</a>
+          </section>
+
+          <form class="card admin" id="form-produto" style="display:none">
+            <h2 id="titulo-form">Novo produto</h2>
+            <div class="grade">
+              <label class="inteiro">Nome<input name="nome" required maxlength="80" placeholder="Ex.: Shampoo neutro"></label>
+              <label>Categoria<input name="categoria" maxlength="40" placeholder="Lavagem"></label>
+              <label>Unidade<input name="unidade" maxlength="30" placeholder="galão 5 L"></label>
+              <label id="campo-qtd">Quantidade atual<input name="quantidade" type="number" min="0" step="0.01" value="0"></label>
+              <label>Mínimo (avisa ao chegar nele)<input name="minimo" type="number" min="0" step="0.01" value="0"></label>
+              <label>Quantidade ideal<input name="ideal" type="number" min="0" step="0.01" value="0"></label>
+              <label>Custo unitário (R$)<input name="custo" type="number" min="0" step="0.01"></label>
+            </div>
+            <label style="flex-direction:row;align-items:center;gap:8px;margin-top:12px"><input type="checkbox" name="ativo" style="width:auto" checked> Produto ativo</label>
+            <div id="msg-form" class="msg" style="margin-top:12px"></div>
+            <div class="acoes" style="margin-top:14px">
+              <button class="botao" type="submit">Salvar produto</button>
+              <button class="botao sec" type="button" id="cancelar" style="display:none">Cancelar</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script src="js/config.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/layout.js"></script>
+  <script>
+    const form = document.getElementById('form-produto');
+    let admin = false, editandoId = null, empresa = null;
+    const fmt = (n) => Number(n).toLocaleString('pt-BR', { maximumFractionDigits: 2 });
+
+    function desenhar(lista) {
+      const msg = document.getElementById('msg');
+      document.getElementById('linhas').replaceChildren(...lista.map(p => {
+        const q = el('input', { type: 'number', min: 0.01, step: 0.01, value: 1, style: 'width:76px', 'aria-label': 'Quantidade' });
+        const mover = (tipo) => async () => {
+          limparMsg(msg);
+          try { desenhar(await API.req('/api/produtos/' + p.id + '/movimentos', { metodo: 'POST', corpo: { tipo, quantidade: q.value } })); }
+          catch (e) { mostrarMsg(msg, e.message); }
+        };
+        return el('tr', { style: p.ativo ? '' : 'opacity:.5' },
+          el('td', {}, el('b', {}, p.nome), el('div', { class: 'dica' }, [p.unidade, p.categoria].filter(Boolean).join(' · '))),
+          el('td', { class: 'titulo', style: 'font-size:18px;font-weight:700' }, fmt(p.quantidade)),
+          el('td', {}, fmt(p.minimo)),
+          el('td', {}, el('div', { class: 'acoes', style: 'gap:6px' }, q,
+            el('button', { class: 'botao sec peq', type: 'button', onclick: mover('saida') }, '− Saída'),
+            el('button', { class: 'botao sec peq', type: 'button', onclick: mover('entrada') }, '+ Entrada'))),
+          el('td', {}, el('span', { class: 'st ' + (p.quantidade <= 0 ? 'cancelado' : p.comprar ? 'alerta' : 'pronto') }, p.quantidade <= 0 ? 'Zerado' : p.comprar ? 'Comprar' : 'OK')),
+          el('td', {}, admin ? el('button', { class: 'botao sec peq', type: 'button', onclick: () => editar(p) }, 'Editar') : null));
+      }));
+      if (!lista.length) document.getElementById('linhas').append(el('tr', {}, el('td', { colspan: 6, class: 'vazio' }, 'Nenhum produto cadastrado.')));
+
+      const compras = lista.filter(p => p.comprar);
+      document.getElementById('qtd-compras').textContent = compras.length;
+      document.getElementById('compras').replaceChildren(...(compras.length ? compras.map(p => el('div', { class: 'lista-item' },
+        el('span', {}, p.nome, p.unidade ? el('small', {}, p.unidade) : null), el('b', { style: 'color:#C2410C' }, 'comprar ' + fmt(p.sugestao || 1))))
+        : [el('div', { class: 'vazio' }, 'Nada para comprar.')]));
+      const texto = `Lista de compras — ${empresa.nome_fantasia}\n\n` + compras.map(p => `• ${p.nome}${p.unidade ? ' (' + p.unidade + ')' : ''}: ${fmt(p.sugestao || 1)}`).join('\n');
+      const btn = document.getElementById('enviar-lista');
+      btn.style.display = compras.length ? '' : 'none';
+      btn.href = 'https://wa.me/?text=' + encodeURIComponent(texto);
+    }
+
+    function editar(p) {
+      editandoId = p.id;
+      for (const c of form.elements) { if (!c.name) continue; if (c.type === 'checkbox') c.checked = !!p[c.name]; else c.value = p[c.name] ?? ''; }
+      document.getElementById('campo-qtd').style.display = 'none';
+      document.getElementById('titulo-form').textContent = 'Editar: ' + p.nome;
+      document.getElementById('cancelar').style.display = '';
+      form.scrollIntoView({ behavior: 'smooth' });
+    }
+
+    function novo() {
+      editandoId = null; form.reset();
+      document.getElementById('campo-qtd').style.display = '';
+      document.getElementById('titulo-form').textContent = 'Novo produto';
+      document.getElementById('cancelar').style.display = 'none';
+    }
+
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const msg = document.getElementById('msg-form');
+      const d = Object.fromEntries(new FormData(form));
+      d.ativo = form.ativo.checked;
+      try {
+        desenhar(await API.req('/api/produtos' + (editandoId ? '/' + editandoId : ''), { metodo: editandoId ? 'PUT' : 'POST', corpo: d }));
+        mostrarMsg(msg, 'Produto salvo.', 'ok'); novo();
+      } catch (e) { mostrarMsg(msg, e.message); }
+    });
+    document.getElementById('cancelar').addEventListener('click', novo);
+
+    (async () => {
+      try {
+        let usuario;
+        ({ usuario, empresa } = await montarLayout('estoque'));
+        admin = usuario.papel === 'admin';
+        if (admin) form.style.display = '';
+        desenhar(await API.req('/api/produtos'));
+      } catch (e) { mostrarMsg(document.getElementById('msg'), e.message); }
+    })();
+  </script>
+</body>
+</html>

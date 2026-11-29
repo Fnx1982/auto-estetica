@@ -10,23 +10,36 @@
 <body>
   <div class="app">
     <main class="conteudo">
-      <div class="cabecalho">
-        <h1 id="ola">Painel</h1>
-        <p id="hoje"></p>
+      <div class="cabecalho acoes" style="justify-content:space-between">
+        <div><h1 id="ola">Painel</h1><p id="hoje"></p></div>
+        <div class="acoes">
+          <a class="botao" href="entrada.html" style="text-decoration:none">+ Entrada de veículo</a>
+          <a class="botao sec" href="orcamentos.html?novo=1" style="text-decoration:none">Novo orçamento</a>
+        </div>
       </div>
       <div id="msg" class="msg"></div>
 
-      <section class="card" id="pendencias" style="display:none">
-        <h2>Complete o cadastro da empresa</h2>
-        <p class="dica" style="font-size:14px;margin:0 0 12px">Esses dados aparecem no orçamento e na mensagem do WhatsApp.</p>
-        <ul id="lista-pendencias" style="margin:0 0 14px;padding-left:20px;font-size:14px;line-height:1.7"></ul>
-        <a class="botao" href="empresa.html" style="text-decoration:none;display:inline-block">Ir para Empresa</a>
-      </section>
+      <div class="grade" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr))" id="numeros"></div>
 
-      <section class="card">
-        <h2>Próximas etapas do sistema</h2>
-        <p class="dica" style="font-size:14px;margin:0">Entrada de veículo com mapa de avarias, clientes, orçamentos pelo WhatsApp, serviços e promoções, estoque e financeiro aparecem no menu conforme forem liberados.</p>
-      </section>
+      <div class="linha">
+        <section class="card col" style="flex:1 1 360px">
+          <h2 style="margin:0">Pátio agora</h2>
+          <div id="patio"></div>
+          <a href="patio.html">Abrir pátio →</a>
+        </section>
+        <div class="col" style="flex:1 1 300px">
+          <section class="card" id="compras-card" style="border-color:#FDBA74">
+            <h2 style="color:#9A3412">Aviso de compras</h2>
+            <div id="compras"></div>
+            <a href="estoque.html" style="display:inline-block;margin-top:10px">Ver estoque →</a>
+          </section>
+          <section class="card" id="pendencias" style="display:none">
+            <h2>Complete o cadastro da empresa</h2>
+            <ul id="lista-pendencias" style="margin:0 0 14px;padding-left:20px;font-size:14px;line-height:1.7"></ul>
+            <a class="botao" href="empresa.html" style="text-decoration:none;display:inline-block">Ir para Empresa</a>
+          </section>
+        </div>
+      </div>
     </main>
   </div>
 
@@ -34,25 +47,42 @@
   <script src="js/api.js"></script>
   <script src="js/layout.js"></script>
   <script>
+    const ST = { fila: 'Na fila', execucao: 'Em execução', pronto: 'Pronto' };
+    const numero = (rotulo, valor, link, cor) => el('a', { class: 'card', href: link, style: 'text-decoration:none;color:inherit' },
+      el('div', { class: 'dica', style: 'font-size:13px' }, rotulo),
+      el('div', { class: 'titulo', style: `font-size:32px;font-weight:700;margin-top:6px;${cor ? 'color:' + cor : ''}` }, valor));
+
     (async () => {
       try {
         const { usuario, empresa } = await montarLayout('painel');
         document.getElementById('ola').textContent = 'Olá, ' + usuario.nome.split(' ')[0];
         document.getElementById('hoje').textContent = new Date().toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' });
 
+        const [p, abertas] = await Promise.all([API.req('/api/painel'), API.req('/api/ordens?status=abertas')]);
+        document.getElementById('numeros').replaceChildren(
+          numero('No pátio agora', p.fila + p.execucao + p.pronto, 'patio.html'),
+          numero('Prontos p/ retirada', p.pronto, 'patio.html', '#15803D'),
+          numero('Orçamentos aguardando resposta', p.orcamentos_aguardando, 'orcamentos.html'),
+          numero('Itens para comprar', p.comprar.length, 'estoque.html', p.comprar.length ? '#C2410C' : null));
+
+        document.getElementById('patio').replaceChildren(...(abertas.length ? abertas.map(o => el('div', { class: 'lista-item' },
+          el('div', {}, el('a', { href: 'ordem.html?id=' + o.id }, el('b', {}, [o.marca, o.modelo].filter(Boolean).join(' ') || 'Veículo')),
+            el('small', {}, `${o.cliente_nome}${o.placa ? ' · ' + o.placa : ''}${o.colaborador_nome ? ' · ' + o.colaborador_nome : ''}`)),
+          el('span', { class: 'st ' + o.status }, ST[o.status]))) : [el('div', { class: 'vazio' }, 'Nenhum carro no pátio.')]));
+
+        document.getElementById('compras').replaceChildren(...(p.comprar.length ? p.comprar.map(c => el('div', { class: 'lista-item' },
+          el('span', {}, c.nome), el('b', { style: 'color:#C2410C' }, `${c.quantidade} / mín. ${c.minimo}`)))
+          : [el('div', { class: 'vazio' }, 'Estoque em dia.')]));
+
         if (usuario.papel === 'admin') {
-          const faltando = [
-            ['logo_key', 'Logo'], ['whatsapp', 'WhatsApp da empresa'], ['endereco', 'Endereço'],
-            ['documento', 'CNPJ / CPF'], ['chave_pix', 'Chave PIX']
-          ].filter(([c]) => !empresa[c]).map(([, n]) => n);
+          const faltando = [['logo_key', 'Logo'], ['whatsapp', 'WhatsApp da empresa'], ['endereco', 'Endereço'], ['chave_pix', 'Chave PIX']]
+            .filter(([c]) => !empresa[c]).map(([, n]) => n);
           if (faltando.length) {
             document.getElementById('lista-pendencias').append(...faltando.map(n => el('li', {}, n)));
             document.getElementById('pendencias').style.display = 'block';
           }
         }
-      } catch (e) {
-        mostrarMsg(document.getElementById('msg'), e.message);
-      }
+      } catch (e) { mostrarMsg(document.getElementById('msg'), e.message); }
     })();
   </script>
 </body>

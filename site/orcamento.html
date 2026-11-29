@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Orçamento</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap">
+  <link rel="stylesheet" href="css/estilo.css">
+  <style>
+    .pagina { max-width: 640px; margin: 0 auto; padding: 24px 16px 48px; display: flex; flex-direction: column; gap: 16px; }
+    .topo { display: flex; align-items: center; gap: 14px; }
+    .topo .marca-logo { width: 56px; height: 56px; font-size: 20px; }
+  </style>
+</head>
+<body>
+  <div class="pagina" id="pagina">
+    <div id="msg" class="msg"></div>
+    <div class="vazio" id="carregando">Carregando orçamento...</div>
+  </div>
+
+  <script src="js/config.js"></script>
+  <script src="js/api.js"></script>
+  <script>
+    const token = param('t') || '';
+    const pagina = document.getElementById('pagina');
+    const FORMAS = { pix: 'PIX', dinheiro: 'Dinheiro', debito: 'Débito', credito: 'Crédito' };
+
+    function desenhar({ empresa, orcamento: o, avarias }) {
+      aplicarCor(empresa.cor_principal);
+      document.title = 'Orçamento #' + o.numero + ' · ' + empresa.nome_fantasia;
+      const msg = el('div', { class: 'msg' });
+
+      const totais = [el('div', { class: 'total-linha' }, el('span', {}, 'Subtotal'), el('span', {}, moeda(o.subtotal)))];
+      if (o.desconto_promo) totais.push(el('div', { class: 'total-linha verde' }, el('span', {}, 'Promoções'), el('span', {}, '− ' + moeda(o.desconto_promo))));
+      if (o.desconto_pagamento) totais.push(el('div', { class: 'total-linha verde' }, el('span', {}, 'Desconto no ' + FORMAS[o.forma_pagamento]), el('span', {}, '− ' + moeda(o.desconto_pagamento))));
+      if (o.desconto_extra) totais.push(el('div', { class: 'total-linha verde' }, el('span', {}, 'Desconto especial'), el('span', {}, '− ' + moeda(o.desconto_extra))));
+      totais.push(el('div', { class: 'total-linha grande' }, el('span', {}, 'Total'), el('span', {}, moeda(o.total))));
+
+      let resposta;
+      if (o.status === 'aprovado') resposta = el('div', { class: 'msg ok' }, 'Orçamento aprovado. Obrigado! A equipe já foi avisada.');
+      else if (o.status === 'recusado') resposta = el('div', { class: 'msg erro' }, 'Orçamento recusado. Se mudar de ideia, fale com a gente pelo WhatsApp.');
+      else if (o.vencido) resposta = el('div', { class: 'msg erro' }, 'Este orçamento venceu. Peça um novo pelo WhatsApp.');
+      else resposta = el('div', { class: 'acoes' },
+        el('button', { class: 'botao', type: 'button', style: 'flex:1', onclick: () => responder(true) }, 'Aprovar orçamento'),
+        el('button', { class: 'botao sec', type: 'button', onclick: () => responder(false) }, 'Recusar'));
+
+      async function responder(aprovar) {
+        if (!aprovar && !confirm('Recusar este orçamento?')) return;
+        try { desenhar(await API.req(`/api/publico/orcamentos/${token}/resposta`, { metodo: 'POST', corpo: { aprovar } })); }
+        catch (e) { mostrarMsg(msg, e.message); }
+      }
+
+      const fotoUrl = (id) => `${window.API_URL}/api/publico/orcamentos/${token}/fotos/${id}`;
+      const blocoAvarias = avarias.length ? el('section', { class: 'card' },
+        el('h2', {}, 'Avarias registradas na chegada'),
+        el('p', { class: 'dica', style: 'font-size:14px;margin:0 0 12px' }, 'Registro feito na vistoria de entrada, para segurança sua e nossa.'),
+        ...avarias.map(a => el('div', { class: 'lista-item', style: 'flex-direction:column;align-items:flex-start' },
+          el('b', {}, a.peca), a.descricao ? el('span', {}, a.descricao) : null,
+          a.fotos.length ? el('div', { class: 'fotos' }, a.fotos.map(id => el('div', { class: 'foto' },
+            el('img', { src: fotoUrl(id), alt: a.peca, loading: 'lazy', onclick: () => abrir(fotoUrl(id)) })))) : null))) : null;
+
+      function abrir(src) {
+        const z = el('div', { class: 'zoom', onclick: () => z.remove() }, el('img', { src, alt: 'Foto' }));
+        document.body.append(z);
+      }
+
+      const contato = [];
+      if (empresa.whatsapp) contato.push(el('a', { class: 'botao whats', target: '_blank', rel: 'noopener',
+        href: linkWhats(empresa.whatsapp, `Olá! Tenho uma dúvida sobre o orçamento #${o.numero}.`) }, 'Falar com a empresa'));
+
+      pagina.replaceChildren(...[
+        el('div', { class: 'topo' }, logoEl(empresa), el('div', {}, el('h1', { style: 'margin:0;font-size:22px' }, empresa.nome_fantasia),
+          el('div', { class: 'dica', style: 'font-size:13px' }, [empresa.endereco, empresa.horario].filter(Boolean).join(' · ')))),
+        el('section', { class: 'card', style: 'display:flex;flex-direction:column;gap:6px' },
+          el('h2', { style: 'margin:0 0 6px' }, `Orçamento #${o.numero}`),
+          el('div', {}, `Olá, ${o.cliente}! Veículo: `, el('b', {}, o.veiculo || 'veículo'), o.placa ? ' · ' + o.placa : ''),
+          el('div', { class: 'dica' }, `Pagamento: ${FORMAS[o.forma_pagamento]} · válido até ${dataBR(o.validade)}`),
+          el('div', { style: 'margin-top:10px' }, ...o.itens.map(i => el('div', { class: 'lista-item' },
+            el('span', {}, i.nome, i.promo ? el('span', { class: 'st alerta', style: 'margin-left:8px' }, 'PROMO') : null),
+            el('span', {}, i.promo ? el('span', { class: 'riscado' }, moeda(i.preco_cheio)) : null, el('b', {}, moeda(i.preco_final)))))),
+          ...totais, resposta, msg),
+        blocoAvarias,
+        empresa.chave_pix && o.status === 'aprovado' ? el('section', { class: 'card' }, el('h2', {}, 'Chave PIX'), el('div', { style: 'font-size:16px;word-break:break-all' }, empresa.chave_pix)) : null,
+        empresa.rodape_orcamento ? el('p', { class: 'dica', style: 'text-align:center' }, empresa.rodape_orcamento) : null,
+        contato.length ? el('div', { class: 'acoes', style: 'justify-content:center' }, ...contato) : null].filter(Boolean));
+    }
+
+    (async () => {
+      if (!/^[a-f0-9]{48}$/.test(token)) {
+        document.getElementById('carregando').remove();
+        mostrarMsg(document.getElementById('msg'), 'Link de orçamento inválido.');
+        return;
+      }
+      try { desenhar(await API.req('/api/publico/orcamentos/' + token)); }
+      catch (e) { document.getElementById('carregando').remove(); mostrarMsg(document.getElementById('msg'), e.message); }
+    })();
+  </script>
+</body>
+</html>

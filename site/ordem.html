@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Entrada</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap">
+  <link rel="stylesheet" href="css/estilo.css">
+</head>
+<body>
+  <div class="app">
+    <main class="conteudo">
+      <div class="cabecalho acoes" style="justify-content:space-between">
+        <div><h1 id="titulo">Entrada</h1><p id="sub"></p></div>
+        <div class="acoes" id="acoes-topo"></div>
+      </div>
+      <div id="msg" class="msg"></div>
+
+      <div class="linha">
+        <div class="col" style="flex:1 1 360px">
+          <section class="card">
+            <h2>Status</h2>
+            <div class="chips" id="status"></div>
+            <div id="aviso-pronto" style="margin-top:14px"></div>
+          </section>
+          <section class="card">
+            <h2>Dados</h2>
+            <div class="grade">
+              <label>Colaborador<select id="colaborador"></select></label>
+              <label>KM<input id="km" maxlength="20"></label>
+              <label class="inteiro">Objetos no carro<input id="objetos" maxlength="300"></label>
+              <label class="inteiro">Observações<input id="observacoes" maxlength="500"></label>
+            </div>
+            <div id="msg-dados" class="msg" style="margin-top:12px"></div>
+            <div class="acoes" style="margin-top:14px"><button class="botao sec" type="button" id="salvar-dados">Salvar dados</button></div>
+          </section>
+          <section class="card">
+            <h2>Orçamentos desta entrada</h2>
+            <div id="orcamentos"></div>
+          </section>
+        </div>
+
+        <section class="card col" style="flex:1.3 1 480px">
+          <h2 style="margin:0">Avarias registradas na entrada</h2>
+          <div class="linha" style="gap:20px">
+            <div id="mapa" style="flex:none;max-width:100%;overflow-x:auto"></div>
+            <div class="col" style="flex:1 1 220px;gap:12px">
+              <div class="alerta-box" style="background:#F0F9FF;border-color:#BAE6FD;display:flex;flex-direction:column;gap:10px">
+                <div class="dica" style="font-weight:600;text-transform:uppercase">Adicionar avaria</div>
+                <div id="peca-sel" style="font-size:18px;font-weight:700">Clique numa peça</div>
+                <input id="descricao" maxlength="200" placeholder="Ex.: ralado, amassado, risco">
+                <label class="botao peq" style="flex-direction:row;justify-content:center;cursor:pointer">Tirar / escolher fotos
+                  <input type="file" id="fotos" accept="image/*" capture="environment" multiple style="display:none"></label>
+                <button class="botao sec peq" type="button" id="sem-foto">Registrar sem foto</button>
+                <span class="dica" id="progresso"></span>
+              </div>
+              <div id="lista-avarias"></div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <script src="js/config.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/layout.js"></script>
+  <script src="js/carro.js"></script>
+  <script>
+    const STATUS = [['fila', 'Na fila'], ['execucao', 'Em execução'], ['pronto', 'Pronto'], ['entregue', 'Entregue'], ['cancelado', 'Cancelado']];
+    const ST_ORC = { rascunho: 'Rascunho', enviado: 'Enviado', aprovado: 'Aprovado', recusado: 'Recusado' };
+    const id = param('id');
+    let ordem = null, empresa = null, selecionada = null;
+    const fotoCache = {};
+    const mapa = criarMapaCarro(document.getElementById('mapa'), { aoClicar: (p) => { selecionada = p; desenharMapa(); } });
+
+    function desenharMapa() {
+      document.getElementById('peca-sel').textContent = selecionada || 'Clique numa peça';
+      mapa.desenhar({ marcadas: ordem.avarias.map(a => a.peca), selecionada });
+    }
+
+    function fotoEl(fotoId) {
+      const img = el('img', { alt: 'Foto da avaria' });
+      const box = el('div', { class: 'foto' }, img, el('button', { type: 'button', 'aria-label': 'Apagar foto', onclick: () => apagarFoto(fotoId) }, '×'));
+      (fotoCache[fotoId] ||= imagemProtegida('/api/fotos/' + fotoId)).then(u => { img.src = u; img.onclick = () => ampliarFoto(u); }).catch(() => {});
+      return box;
+    }
+
+    function desenhar() {
+      const o = ordem;
+      document.title = 'Entrada #' + o.id;
+      document.getElementById('titulo').textContent = `Entrada #${o.id} · ${[o.marca, o.modelo].filter(Boolean).join(' ')}`;
+      document.getElementById('sub').textContent = `${o.cliente_nome}${o.cliente_telefone ? ' · ' + o.cliente_telefone : ''} · ${o.placa || 'sem placa'} · porte ${o.porte} · entrou ${dataHora(o.entrada_em)}`;
+
+      document.getElementById('acoes-topo').replaceChildren(
+        el('a', { class: 'botao', style: 'text-decoration:none', href: `orcamentos.html?cliente=${o.cliente_id}&veiculo=${o.veiculo_id}&ordem=${o.id}` }, 'Gerar orçamento'),
+        el('a', { class: 'botao sec', style: 'text-decoration:none', href: 'clientes.html?id=' + o.cliente_id }, 'Ver cliente'));
+
+      document.getElementById('status').replaceChildren(...STATUS.map(([v, t]) =>
+        el('button', { type: 'button', class: 'chip' + (o.status === v ? ' on' : ''), onclick: () => mudarStatus(v) }, t)));
+
+      const aviso = document.getElementById('aviso-pronto');
+      aviso.replaceChildren();
+      if (o.status === 'pronto' && o.cliente_telefone) {
+        const msg = `Olá, ${o.cliente_nome.split(' ')[0]}! Aqui é da ${empresa.nome_fantasia}. Seu ${o.modelo || 'veículo'}${o.placa ? ' (' + o.placa + ')' : ''} está pronto para retirada.` +
+          (empresa.horario ? `\nHorário: ${empresa.horario}` : '') + (empresa.endereco ? `\nEndereço: ${empresa.endereco}` : '');
+        aviso.append(el('a', { class: 'botao whats', href: linkWhats(o.cliente_telefone, msg), target: '_blank', rel: 'noopener' }, 'Avisar cliente pelo WhatsApp'));
+      }
+
+      document.getElementById('km').value = o.km || '';
+      document.getElementById('objetos').value = o.objetos || '';
+      document.getElementById('observacoes').value = o.observacoes || '';
+      document.getElementById('colaborador').value = o.colaborador_id || '';
+
+      document.getElementById('orcamentos').replaceChildren(...(o.orcamentos.length
+        ? o.orcamentos.map(x => el('div', { class: 'lista-item' },
+            el('a', { href: 'orcamentos.html?id=' + x.id }, `Orçamento #${x.id} · ${moeda(x.total)}`),
+            el('span', { class: 'st ' + x.status }, ST_ORC[x.status])))
+        : [el('div', { class: 'vazio' }, 'Nenhum orçamento ainda.')]));
+
+      mapa.trocarCarroceria(o.carroceria);
+      desenharMapa();
+      document.getElementById('lista-avarias').replaceChildren(...(o.avarias.length ? o.avarias.map(a =>
+        el('div', { class: 'alerta-box', style: 'margin-bottom:8px;display:flex;flex-direction:column;gap:8px' },
+          el('div', { class: 'acoes', style: 'justify-content:space-between' },
+            el('b', {}, a.peca),
+            el('div', { class: 'acoes' },
+              el('label', { class: 'botao sec peq', style: 'flex-direction:row;cursor:pointer' }, '+ Foto',
+                el('input', { type: 'file', accept: 'image/*', capture: 'environment', multiple: true, style: 'display:none', onchange: (ev) => enviarFotos(a.id, [...ev.target.files]) })),
+              el('button', { class: 'botao sec peq', type: 'button', onclick: () => apagarAvaria(a) }, 'Remover'))),
+          a.descricao ? el('div', {}, a.descricao) : null,
+          a.fotos.length ? el('div', { class: 'fotos' }, a.fotos.map(fotoEl)) : el('span', { class: 'dica' }, 'sem foto')))
+        : [el('div', { class: 'vazio' }, 'Nenhuma avaria registrada.')]));
+    }
+
+    async function recarregar() { ordem = await API.req('/api/ordens/' + id); desenhar(); }
+
+    async function mudarStatus(s) {
+      if (s === 'cancelado' && !confirm('Cancelar esta entrada?')) return;
+      try { ordem = await API.req('/api/ordens/' + id, { metodo: 'PUT', corpo: { status: s } }); desenhar(); }
+      catch (e) { mostrarMsg(document.getElementById('msg'), e.message); }
+    }
+
+    async function enviarFotos(avariaId, arquivos) {
+      const prog = document.getElementById('progresso');
+      let i = 0;
+      for (const f of arquivos) {
+        prog.textContent = `Enviando foto ${++i} de ${arquivos.length}...`;
+        try { await API.req('/api/avarias/' + avariaId + '/fotos', { metodo: 'POST', arquivo: await comprimirImagem(f) }); }
+        catch (e) { mostrarMsg(document.getElementById('msg'), e.message); }
+      }
+      prog.textContent = '';
+      await recarregar();
+    }
+
+    async function registrar(arquivos) {
+      if (!selecionada) { mostrarMsg(document.getElementById('msg'), 'Clique primeiro na peça do carro.'); return; }
+      limparMsg(document.getElementById('msg'));
+      try {
+        const r = await API.req('/api/ordens/' + id + '/avarias', { metodo: 'POST', corpo: { peca: selecionada, descricao: document.getElementById('descricao').value } });
+        document.getElementById('descricao').value = ''; selecionada = null;
+        if (arquivos.length) await enviarFotos(r.id, arquivos); else { ordem = r.ordem; desenhar(); }
+      } catch (e) { mostrarMsg(document.getElementById('msg'), e.message); }
+    }
+
+    async function apagarFoto(fotoId) {
+      if (!confirm('Apagar esta foto?')) return;
+      try { await API.req('/api/fotos/' + fotoId, { metodo: 'DELETE' }); await recarregar(); }
+      catch (e) { mostrarMsg(document.getElementById('msg'), e.message); }
+    }
+
+    async function apagarAvaria(a) {
+      if (!confirm(`Remover a avaria "${a.peca}" e as fotos dela?`)) return;
+      try { ordem = await API.req('/api/avarias/' + a.id, { metodo: 'DELETE' }); desenhar(); }
+      catch (e) { mostrarMsg(document.getElementById('msg'), e.message); }
+    }
+
+    document.getElementById('fotos').addEventListener('change', (ev) => { registrar([...ev.target.files]); ev.target.value = ''; });
+    document.getElementById('sem-foto').addEventListener('click', () => registrar([]));
+    document.getElementById('salvar-dados').addEventListener('click', async () => {
+      const msg = document.getElementById('msg-dados');
+      try {
+        ordem = await API.req('/api/ordens/' + id, { metodo: 'PUT', corpo: {
+          colaborador_id: document.getElementById('colaborador').value || null,
+          km: document.getElementById('km').value, objetos: document.getElementById('objetos').value,
+          observacoes: document.getElementById('observacoes').value } });
+        desenhar(); mostrarMsg(msg, 'Dados salvos.', 'ok');
+      } catch (e) { mostrarMsg(msg, e.message); }
+    });
+
+    (async () => {
+      try {
+        ({ empresa } = await montarLayout('patio'));
+        const colabs = await API.req('/api/colaboradores');
+        document.getElementById('colaborador').replaceChildren(el('option', { value: '' }, '— sem responsável —'), ...colabs.map(c => el('option', { value: c.id }, c.nome)));
+        await recarregar();
+        if (param('falhas')) mostrarMsg(document.getElementById('msg'), `${param('falhas')} foto(s) não foram enviadas. Adicione de novo pelo botão "+ Foto".`);
+      } catch (e) { mostrarMsg(document.getElementById('msg'), e.message); }
+    })();
+  </script>
+</body>
+</html>

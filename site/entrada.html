@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Entrada de veículo</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap">
+  <link rel="stylesheet" href="css/estilo.css">
+</head>
+<body>
+  <div class="app">
+    <main class="conteudo">
+      <div class="cabecalho">
+        <h1>Entrada de veículo</h1>
+        <p>Vistoria na chegada: marque cada avaria no desenho e tire a foto</p>
+      </div>
+      <div id="msg" class="msg"></div>
+
+      <div class="linha">
+        <div class="col" style="flex:1 1 380px">
+          <section class="card" id="seletor"></section>
+          <section class="card">
+            <h2>Dados da entrada</h2>
+            <div class="grade">
+              <label>Colaborador responsável<select id="colaborador"></select></label>
+              <label>KM<input id="km" inputmode="numeric" maxlength="20"></label>
+              <label class="inteiro">Objetos deixados no carro<input id="objetos" maxlength="300" placeholder="Ex.: cadeirinha, guarda-chuva"></label>
+              <label class="inteiro">Observações<input id="observacoes" maxlength="500"></label>
+            </div>
+          </section>
+        </div>
+
+        <section class="card col" style="flex:1.3 1 480px">
+          <div class="acoes" style="justify-content:space-between">
+            <h2 style="margin:0">Mapa de avarias</h2>
+            <div class="chips" id="carrocerias"></div>
+          </div>
+          <div class="linha" style="gap:20px">
+            <div id="mapa" style="flex:none;max-width:100%;overflow-x:auto"></div>
+            <div class="col" style="flex:1 1 220px;gap:12px">
+              <div class="alerta-box" style="background:#F0F9FF;border-color:#BAE6FD;display:flex;flex-direction:column;gap:10px">
+                <div class="dica" style="font-weight:600;text-transform:uppercase">Peça selecionada</div>
+                <div class="titulo" id="peca-sel" style="font-size:20px;font-weight:700">Clique numa peça</div>
+                <input id="descricao" maxlength="200" placeholder="O que tem? Ex.: ralado, amassado, risco">
+                <label class="botao peq" style="flex-direction:row;justify-content:center;cursor:pointer">Tirar / escolher fotos
+                  <input type="file" id="fotos" accept="image/*" capture="environment" multiple style="display:none"></label>
+                <button class="botao sec peq" type="button" id="sem-foto">Registrar sem foto</button>
+              </div>
+              <div class="dica" style="font-weight:600">Avarias registradas (<span id="qtd">0</span>)</div>
+              <div id="lista-avarias"></div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <div id="msg-salvar" class="msg"></div>
+      <div class="acoes"><button class="botao" type="button" id="salvar">Salvar entrada</button><span class="dica" id="progresso"></span></div>
+    </main>
+  </div>
+
+  <script src="js/config.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/layout.js"></script>
+  <script src="js/carro.js"></script>
+  <script src="js/veiculo.js"></script>
+  <script src="js/seletor.js"></script>
+  <script>
+    let avarias = [];      // { ref, peca, descricao, arquivos: [File], previews: [url] }
+    let selecionada = null, carroceria = 'sedan', ref = 0;
+    const mapa = criarMapaCarro(document.getElementById('mapa'), { aoClicar: (p) => { selecionada = p; atualizar(); document.getElementById('descricao').focus(); } });
+
+    function desenharCarrocerias() {
+      document.getElementById('carrocerias').replaceChildren(...CARROCERIAS.map(([v, t]) =>
+        el('button', { type: 'button', class: 'chip' + (carroceria === v ? ' on' : ''), onclick: () => { carroceria = v; mapa.trocarCarroceria(v); desenharCarrocerias(); atualizar(); } }, t)));
+    }
+
+    function atualizar() {
+      document.getElementById('peca-sel').textContent = selecionada || 'Clique numa peça';
+      mapa.desenhar({ marcadas: avarias.map(a => a.peca), selecionada });
+      document.getElementById('qtd').textContent = avarias.length;
+      document.getElementById('lista-avarias').replaceChildren(...avarias.map(a => el('div', { class: 'alerta-box', style: 'margin-bottom:8px;display:flex;flex-direction:column;gap:8px' },
+        el('div', { class: 'acoes', style: 'justify-content:space-between' },
+          el('b', {}, a.peca), el('button', { class: 'botao sec peq', type: 'button', onclick: () => remover(a.ref) }, 'Remover')),
+        a.descricao ? el('div', {}, a.descricao) : null,
+        a.previews.length ? el('div', { class: 'fotos' }, a.previews.map(u => el('div', { class: 'foto' }, el('img', { src: u, alt: a.peca, onclick: () => ampliarFoto(u) })))) : el('span', { class: 'dica' }, 'sem foto'))));
+    }
+
+    function registrar(arquivos) {
+      if (!selecionada) { mostrarMsg(document.getElementById('msg'), 'Clique primeiro na peça do carro.'); return; }
+      limparMsg(document.getElementById('msg'));
+      const desc = document.getElementById('descricao').value.trim();
+      let a = avarias.find(x => x.peca === selecionada && x.descricao === desc);
+      if (!a) { a = { ref: ++ref, peca: selecionada, descricao: desc, arquivos: [], previews: [] }; avarias.push(a); }
+      for (const f of arquivos) { a.arquivos.push(f); a.previews.push(URL.createObjectURL(f)); }
+      document.getElementById('descricao').value = '';
+      selecionada = null;
+      atualizar();
+    }
+
+    function remover(r) {
+      const a = avarias.find(x => x.ref === r);
+      a.previews.forEach(u => URL.revokeObjectURL(u));
+      avarias = avarias.filter(x => x.ref !== r);
+      atualizar();
+    }
+
+    document.getElementById('fotos').addEventListener('change', (ev) => { registrar([...ev.target.files]); ev.target.value = ''; });
+    document.getElementById('sem-foto').addEventListener('click', () => registrar([]));
+
+    const seletor = criarSeletorVeiculo(document.getElementById('seletor'), {
+      aoMudar: (v) => { if (v && v.carroceria) { carroceria = v.carroceria; mapa.trocarCarroceria(carroceria); desenharCarrocerias(); atualizar(); } }
+    });
+
+    document.getElementById('salvar').addEventListener('click', async () => {
+      const btn = document.getElementById('salvar');
+      const msg = document.getElementById('msg-salvar');
+      const prog = document.getElementById('progresso');
+      limparMsg(msg); btn.disabled = true;
+      try {
+        const { veiculo } = await seletor.confirmar();
+        prog.textContent = 'Salvando entrada...';
+        const r = await API.req('/api/ordens', { metodo: 'POST', corpo: {
+          veiculo_id: veiculo.id,
+          colaborador_id: document.getElementById('colaborador').value || null,
+          km: document.getElementById('km').value,
+          objetos: document.getElementById('objetos').value,
+          observacoes: document.getElementById('observacoes').value,
+          avarias: avarias.map(a => ({ ref: a.ref, peca: a.peca, descricao: a.descricao }))
+        } });
+        const total = avarias.reduce((s, a) => s + a.arquivos.length, 0);
+        let enviadas = 0, falhas = 0;
+        for (const criada of r.avarias_criadas) {
+          const a = avarias.find(x => x.ref === criada.ref);
+          for (const arq of a.arquivos) {
+            prog.textContent = `Enviando fotos ${enviadas + falhas + 1} de ${total}...`;
+            try { await API.req('/api/avarias/' + criada.id + '/fotos', { metodo: 'POST', arquivo: await comprimirImagem(arq) }); enviadas++; }
+            catch { falhas++; }
+          }
+        }
+        location.href = 'ordem.html?id=' + r.ordem.id + (falhas ? '&falhas=' + falhas : '');
+      } catch (e) { mostrarMsg(msg, e.message); prog.textContent = ''; btn.disabled = false; }
+    });
+
+    (async () => {
+      try {
+        const { usuario } = await montarLayout('entrada');
+        const colabs = await API.req('/api/colaboradores');
+        document.getElementById('colaborador').replaceChildren(el('option', { value: '' }, '— definir depois —'),
+          ...colabs.map(c => el('option', { value: c.id, selected: c.id === usuario.id }, c.nome)));
+        desenharCarrocerias();
+        atualizar();
+      } catch (e) { mostrarMsg(document.getElementById('msg'), e.message); }
+    })();
+  </script>
+</body>
+</html>

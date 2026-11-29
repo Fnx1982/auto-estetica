@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Serviços e preços</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap">
+  <link rel="stylesheet" href="css/estilo.css">
+</head>
+<body>
+  <div class="app">
+    <main class="conteudo">
+      <div class="cabecalho">
+        <h1>Serviços, promoções e descontos</h1>
+        <p>Preço por porte do carro (P, M, G/SUV). A promoção vale só nos dias e datas escolhidos.</p>
+      </div>
+      <div id="msg" class="msg"></div>
+
+      <section class="card">
+        <h2>Tabela de serviços</h2>
+        <div class="tabela">
+          <table style="min-width:680px">
+            <thead><tr><th>Serviço</th><th>P</th><th>M</th><th>G / SUV</th><th>Promoção</th><th></th></tr></thead>
+            <tbody id="linhas"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <form class="card admin" id="form-servico" style="display:none">
+        <h2 id="titulo-form">Novo serviço</h2>
+        <div class="grade">
+          <label>Nome<input name="nome" required maxlength="80" placeholder="Ex.: Lavagem completa"></label>
+          <label>Duração média (minutos)<input name="duracao_min" type="number" min="0" step="5"></label>
+          <label class="inteiro">Descrição (aparece no orçamento)<input name="descricao" maxlength="200" placeholder="Ex.: Externa + interna + pretinho"></label>
+        </div>
+        <div class="grade3" style="margin-top:14px">
+          <label>Preço P (R$)<input name="preco_p" type="number" min="0" step="0.01" required></label>
+          <label>Preço M (R$)<input name="preco_m" type="number" min="0" step="0.01" required></label>
+          <label>Preço G / SUV (R$)<input name="preco_g" type="number" min="0" step="0.01" required></label>
+        </div>
+        <label style="flex-direction:row;align-items:center;gap:8px;margin-top:14px"><input type="checkbox" name="ativo" style="width:auto" checked> Serviço ativo</label>
+
+        <div class="alerta-box" style="margin-top:16px;display:flex;flex-direction:column;gap:12px">
+          <label style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" name="promo_ativa" style="width:auto"> Promoção ligada</label>
+          <div class="grade">
+            <label>Desconto da promoção (%)<input name="promo_percentual" type="number" min="0" max="99" step="0.5"></label>
+            <label>Nome da promoção<input name="promo_rotulo" maxlength="60" placeholder="Ex.: Terça da lavagem"></label>
+            <label>Começa em<input name="promo_inicio" type="date"></label>
+            <label>Termina em<input name="promo_fim" type="date"></label>
+          </div>
+          <div>
+            <div style="font-size:13px;font-weight:600;color:#3A404C;margin-bottom:6px">Dias da semana (nenhum marcado = todos os dias)</div>
+            <div class="chips" id="dias"></div>
+          </div>
+        </div>
+        <div id="msg-form" class="msg" style="margin-top:14px"></div>
+        <div class="acoes" style="margin-top:16px">
+          <button class="botao" type="submit">Salvar serviço</button>
+          <button class="botao sec" type="button" id="cancelar" style="display:none">Cancelar edição</button>
+        </div>
+      </form>
+
+      <form class="card admin" id="form-config" style="display:none">
+        <h2>Descontos por forma de pagamento</h2>
+        <div class="grade">
+          <label>PIX (%)<input name="desconto_pix" type="number" min="0" max="100" step="0.5"></label>
+          <label>Dinheiro (%)<input name="desconto_dinheiro" type="number" min="0" max="100" step="0.5"></label>
+          <label>Débito (%)<input name="desconto_debito" type="number" min="0" max="100" step="0.5"></label>
+          <label>Crédito (%)<input name="desconto_credito" type="number" min="0" max="100" step="0.5"></label>
+          <label>Desconto extra máximo do colaborador (%)<input name="desconto_max_colab" type="number" min="0" max="100" step="0.5"></label>
+          <label>Validade do orçamento (dias)<input name="validade_dias" type="number" min="1" max="90"></label>
+        </div>
+        <label style="flex-direction:row;align-items:center;gap:8px;margin-top:14px"><input type="checkbox" name="promo_acumula" style="width:auto"> Item em promoção também ganha o desconto da forma de pagamento</label>
+        <div id="msg-config" class="msg" style="margin-top:14px"></div>
+        <div class="acoes" style="margin-top:16px"><button class="botao" type="submit">Salvar descontos</button></div>
+      </form>
+    </main>
+  </div>
+
+  <script src="js/config.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/layout.js"></script>
+  <script>
+    const DIAS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+    const form = document.getElementById('form-servico');
+    const formCfg = document.getElementById('form-config');
+    let admin = false, editandoId = null, diasSel = new Set();
+
+    function desenharDias() {
+      document.getElementById('dias').replaceChildren(...DIAS.map((d, i) =>
+        el('button', { type: 'button', class: 'chip' + (diasSel.has(String(i)) ? ' on' : ''), onclick: () => {
+          diasSel.has(String(i)) ? diasSel.delete(String(i)) : diasSel.add(String(i)); desenharDias();
+        } }, d)));
+    }
+
+    function textoPromo(s) {
+      if (!s.promo_ativa || !s.promo_percentual) return el('span', { class: 'dica' }, '—');
+      const quando = [s.promo_dias ? s.promo_dias.split('').map(d => DIAS[d]).join(', ') : 'todos os dias',
+        s.promo_fim ? 'até ' + dataBR(s.promo_fim) : ''].filter(Boolean).join(' · ');
+      return el('div', {},
+        el('span', { class: 'st ' + (s.promo_hoje ? 'alerta' : 'fila') }, `−${s.promo_percentual}% ${s.promo_hoje ? '(vale hoje)' : '(fora do dia)'}`),
+        el('small', { class: 'dica', style: 'display:block;margin-top:4px' }, (s.promo_rotulo ? s.promo_rotulo + ' · ' : '') + quando));
+    }
+
+    function desenhar(lista) {
+      const linhas = lista.map(s => el('tr', { style: s.ativo ? '' : 'opacity:.5' },
+        el('td', {}, el('b', {}, s.nome), s.ativo ? '' : ' (desativado)', s.descricao ? el('div', { class: 'dica' }, s.descricao) : null),
+        el('td', {}, moeda(s.preco_p)), el('td', {}, moeda(s.preco_m)), el('td', {}, moeda(s.preco_g)),
+        el('td', {}, textoPromo(s)),
+        el('td', { style: 'text-align:right' }, admin ? el('button', { class: 'botao sec peq', type: 'button', onclick: () => editar(s) }, 'Editar') : null)));
+      document.getElementById('linhas').replaceChildren(...linhas);
+      if (!lista.length) document.getElementById('linhas').append(el('tr', {}, el('td', { colspan: 6, class: 'vazio' }, 'Nenhum serviço cadastrado ainda.')));
+    }
+
+    function editar(s) {
+      editandoId = s.id;
+      for (const c of form.elements) {
+        if (!c.name || c.name === 'promo_dias') continue;
+        if (c.type === 'checkbox') c.checked = !!s[c.name];
+        else c.value = s[c.name] ?? '';
+      }
+      diasSel = new Set(String(s.promo_dias || '').split('').filter(Boolean));
+      desenharDias();
+      document.getElementById('titulo-form').textContent = 'Editar: ' + s.nome;
+      document.getElementById('cancelar').style.display = '';
+      form.scrollIntoView({ behavior: 'smooth' });
+    }
+
+    function novo() {
+      editandoId = null; form.reset(); diasSel = new Set(); desenharDias();
+      document.getElementById('titulo-form').textContent = 'Novo serviço';
+      document.getElementById('cancelar').style.display = 'none';
+    }
+
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const msg = document.getElementById('msg-form');
+      const btn = form.querySelector('button[type=submit]');
+      limparMsg(msg); btn.disabled = true;
+      const d = Object.fromEntries(new FormData(form));
+      d.ativo = form.ativo.checked; d.promo_ativa = form.promo_ativa.checked;
+      d.promo_dias = [...diasSel].sort().join('');
+      try {
+        desenhar(await API.req('/api/servicos' + (editandoId ? '/' + editandoId : ''), { metodo: editandoId ? 'PUT' : 'POST', corpo: d }));
+        mostrarMsg(msg, 'Serviço salvo.', 'ok');
+        novo();
+      } catch (e) { mostrarMsg(msg, e.message); }
+      btn.disabled = false;
+    });
+    document.getElementById('cancelar').addEventListener('click', novo);
+
+    formCfg.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const msg = document.getElementById('msg-config');
+      limparMsg(msg);
+      const d = Object.fromEntries(new FormData(formCfg));
+      d.promo_acumula = formCfg.promo_acumula.checked;
+      try { preencherCfg(await API.req('/api/config', { metodo: 'PUT', corpo: d })); mostrarMsg(msg, 'Descontos salvos.', 'ok'); }
+      catch (e) { mostrarMsg(msg, e.message); }
+    });
+
+    function preencherCfg(c) {
+      for (const campo of formCfg.elements) {
+        if (!campo.name) continue;
+        if (campo.type === 'checkbox') campo.checked = !!c[campo.name]; else campo.value = c[campo.name];
+      }
+    }
+
+    (async () => {
+      try {
+        const { usuario } = await montarLayout('servicos');
+        admin = usuario.papel === 'admin';
+        if (admin) document.querySelectorAll('.admin').forEach(e => (e.style.display = ''));
+        novo();
+        desenhar(await API.req('/api/servicos'));
+        if (admin) preencherCfg(await API.req('/api/config'));
+      } catch (e) { mostrarMsg(document.getElementById('msg'), e.message); }
+    })();
+  </script>
+</body>
+</html>

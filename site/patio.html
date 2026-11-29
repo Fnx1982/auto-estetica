@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pátio</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap">
+  <link rel="stylesheet" href="css/estilo.css">
+</head>
+<body>
+  <div class="app">
+    <main class="conteudo">
+      <div class="cabecalho acoes" style="justify-content:space-between">
+        <div><h1>Pátio</h1><p>Carros que estão na empresa agora. Atualiza sozinho a cada minuto.</p></div>
+        <a class="botao" href="entrada.html" style="text-decoration:none">+ Entrada de veículo</a>
+      </div>
+      <div id="msg" class="msg"></div>
+      <div class="kanban" id="kanban"></div>
+
+      <section class="card">
+        <h2>Últimos entregues</h2>
+        <div id="entregues"></div>
+      </section>
+    </main>
+  </div>
+
+  <script src="js/config.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/layout.js"></script>
+  <script>
+    const COLUNAS = [
+      ['fila', 'Na fila', ['execucao', 'Começar serviço']],
+      ['execucao', 'Em execução', ['pronto', 'Marcar como pronto']],
+      ['pronto', 'Pronto p/ retirada', ['entregue', 'Entregue ao cliente']]
+    ];
+
+    function cartao(o, proximo) {
+      return el('div', { class: 'cartao' },
+        el('a', { class: 'titulo', href: 'ordem.html?id=' + o.id }, [o.marca, o.modelo].filter(Boolean).join(' ') || 'Veículo', o.placa ? ' · ' + o.placa : ''),
+        el('div', {}, o.cliente_nome),
+        el('div', { class: 'dica' }, `#${o.id} · entrou ${dataHora(o.entrada_em)}${o.colaborador_nome ? ' · ' + o.colaborador_nome : ''}`),
+        o.qtd_avarias ? el('span', { class: 'st alerta', style: 'align-self:flex-start' }, `${o.qtd_avarias} avaria(s) na entrada`) : null,
+        el('button', { class: 'botao peq', type: 'button', onclick: () => mover(o.id, proximo[0]) }, proximo[1] + ' →'));
+    }
+
+    async function carregar() {
+      try {
+        const abertas = await API.req('/api/ordens?status=abertas');
+        document.getElementById('kanban').replaceChildren(...COLUNAS.map(([st, nome, prox]) => {
+          const itens = abertas.filter(o => o.status === st);
+          return el('div', { class: 'coluna' },
+            el('h2', {}, nome, el('span', {}, itens.length)),
+            ...(itens.length ? itens.map(o => cartao(o, prox)) : [el('div', { class: 'vazio', style: 'text-align:center' }, 'Vazio')]));
+        }));
+        const ent = await API.req('/api/ordens?status=entregue');
+        document.getElementById('entregues').replaceChildren(...(ent.length ? ent.slice(0, 15).map(o => el('div', { class: 'lista-item' },
+          el('a', { href: 'ordem.html?id=' + o.id }, `#${o.id} · ${[o.modelo, o.placa].filter(Boolean).join(' · ')} · ${o.cliente_nome}`),
+          el('small', {}, 'saiu ' + dataHora(o.saida_em)))) : [el('div', { class: 'vazio' }, 'Nenhum ainda.')]));
+      } catch (e) { mostrarMsg(document.getElementById('msg'), e.message); }
+    }
+
+    async function mover(id, status) {
+      try { await API.req('/api/ordens/' + id, { metodo: 'PUT', corpo: { status } }); carregar(); }
+      catch (e) { mostrarMsg(document.getElementById('msg'), e.message); }
+    }
+
+    (async () => {
+      try { await montarLayout('patio'); await carregar(); setInterval(carregar, 60000); }
+      catch (e) { mostrarMsg(document.getElementById('msg'), e.message); }
+    })();
+  </script>
+</body>
+</html>

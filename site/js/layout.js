@@ -2,12 +2,12 @@
 
 const ITENS_MENU = [
   { id: 'painel', nome: 'Painel', href: 'painel.html' },
-  { id: 'entrada', nome: 'Entrada de veículo', breve: true },
-  { id: 'clientes', nome: 'Clientes e veículos', breve: true },
-  { id: 'patio', nome: 'Agenda / pátio', breve: true },
-  { id: 'orcamentos', nome: 'Orçamentos', breve: true },
-  { id: 'servicos', nome: 'Serviços e preços', breve: true },
-  { id: 'estoque', nome: 'Estoque', breve: true },
+  { id: 'entrada', nome: 'Entrada de veículo', href: 'entrada.html' },
+  { id: 'patio', nome: 'Pátio', href: 'patio.html' },
+  { id: 'clientes', nome: 'Clientes e veículos', href: 'clientes.html' },
+  { id: 'orcamentos', nome: 'Orçamentos', href: 'orcamentos.html' },
+  { id: 'servicos', nome: 'Serviços e preços', href: 'servicos.html' },
+  { id: 'estoque', nome: 'Estoque', href: 'estoque.html' },
   { id: 'financeiro', nome: 'Financeiro / caixa', breve: true, admin: true },
   { id: 'usuarios', nome: 'Colaboradores', href: 'usuarios.html', admin: true },
   { id: 'empresa', nome: 'Empresa', href: 'empresa.html', admin: true }

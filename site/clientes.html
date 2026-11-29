@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Clientes e veículos</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap">
+  <link rel="stylesheet" href="css/estilo.css">
+</head>
+<body>
+  <div class="app">
+    <main class="conteudo">
+      <div class="cabecalho acoes" style="justify-content:space-between">
+        <div><h1>Clientes e veículos</h1><p>Busque por nome, telefone ou placa</p></div>
+        <button class="botao" type="button" id="btn-novo">+ Novo cliente</button>
+      </div>
+      <div id="msg" class="msg"></div>
+
+      <div class="linha">
+        <section class="card col" style="flex:1 1 340px">
+          <input id="busca" type="search" placeholder="Nome, telefone ou placa" aria-label="Buscar cliente">
+          <div id="resultados"></div>
+        </section>
+
+        <div class="col" style="flex:1.4 1 460px" id="painel-cliente">
+          <section class="card vazio" id="sem-cliente">Escolha um cliente na lista ou cadastre um novo.</section>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script src="js/config.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/layout.js"></script>
+  <script src="js/carro.js"></script>
+  <script src="js/veiculo.js"></script>
+  <script>
+    const painel = document.getElementById('painel-cliente');
+    let timer = null;
+
+    async function buscar() {
+      const q = document.getElementById('busca').value;
+      const alvo = document.getElementById('resultados');
+      try {
+        const lista = await API.req('/api/clientes?q=' + encodeURIComponent(q));
+        alvo.replaceChildren(...lista.map(c => el('div', { class: 'lista-item', style: 'cursor:pointer', onclick: () => abrir(c.id) },
+          el('div', {}, el('b', {}, c.nome), el('small', {}, c.telefone || 'sem telefone'),
+            el('small', {}, c.veiculos.map(veiculoTexto).join(' | ') || 'sem veículo')),
+          el('span', { class: 'dica' }, 'abrir →'))));
+        if (!lista.length) alvo.append(el('div', { class: 'vazio' }, q ? 'Nenhum cliente encontrado.' : 'Nenhum cliente cadastrado ainda.'));
+      } catch (e) { mostrarMsg(document.getElementById('msg'), e.message); }
+    }
+
+    function formCliente(c = {}) {
+      const f = el('form', { class: 'card' },
+        el('h2', {}, c.id ? 'Dados do cliente' : 'Novo cliente'),
+        el('div', { class: 'grade' },
+          el('label', {}, 'Nome', el('input', { name: 'nome', required: true, maxlength: 80, value: c.nome || '' })),
+          el('label', {}, 'WhatsApp', el('input', { name: 'telefone', maxlength: 20, inputmode: 'tel', placeholder: '(41) 99999-0000', value: c.telefone || '' })),
+          el('label', {}, 'E-mail', el('input', { name: 'email', type: 'email', maxlength: 120, value: c.email || '' })),
+          el('label', {}, 'Observações', el('input', { name: 'observacoes', maxlength: 500, value: c.observacoes || '' }))),
+        el('div', { class: 'msg', style: 'margin-top:14px' }),
+        el('div', { class: 'acoes', style: 'margin-top:16px' }, el('button', { class: 'botao', type: 'submit' }, c.id ? 'Salvar' : 'Cadastrar cliente')));
+      f.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const msg = f.querySelector('.msg');
+        try {
+          const novo = await API.req('/api/clientes' + (c.id ? '/' + c.id : ''), { metodo: c.id ? 'PUT' : 'POST', corpo: Object.fromEntries(new FormData(f)) });
+          desenharCliente(novo); buscar();
+          if (!c.id) mostrarMsg(painel.querySelector('.msg-veic'), 'Cliente cadastrado. Agora adicione o veículo.', 'ok');
+        } catch (e) { mostrarMsg(msg, e.message); }
+      });
+      return f;
+    }
+
+    function cardVeiculo(clienteId, v) {
+      const fv = formVeiculo(v);
+      const msg = el('div', { class: 'msg', style: 'margin-top:12px' });
+      const corpo = el('div', { style: 'display:none;margin-top:12px' }, fv.el, msg,
+        el('div', { class: 'acoes', style: 'margin-top:12px' }, el('button', { class: 'botao peq', type: 'button', onclick: salvar }, 'Salvar veículo')));
+      async function salvar() {
+        try {
+          const c = await API.req(v.id ? '/api/veiculos/' + v.id : '/api/clientes/' + clienteId + '/veiculos', { metodo: v.id ? 'PUT' : 'POST', corpo: fv.dados() });
+          desenharCliente(c); buscar();
+        } catch (e) { mostrarMsg(msg, e.message); }
+      }
+      const cab = v.id
+        ? el('div', { class: 'lista-item' },
+            el('div', {}, el('b', {}, veiculoTexto(v)), el('small', {}, `Porte ${v.porte} · ${(CARROCERIAS.find(x => x[0] === v.carroceria) || [, ''])[1]}${v.cor ? ' · ' + v.cor : ''}`)),
+            el('div', { class: 'acoes' },
+              el('a', { class: 'botao peq', href: 'entrada.html?cliente=' + clienteId + '&veiculo=' + v.id, style: 'text-decoration:none' }, 'Dar entrada'),
+              el('a', { class: 'botao sec peq', href: 'orcamentos.html?cliente=' + clienteId + '&veiculo=' + v.id, style: 'text-decoration:none' }, 'Orçamento'),
+              el('button', { class: 'botao sec peq', type: 'button', onclick: () => (corpo.style.display = corpo.style.display ? '' : 'none') }, 'Editar')))
+        : el('button', { class: 'botao sec', type: 'button', onclick: () => (corpo.style.display = corpo.style.display ? '' : 'none') }, '+ Adicionar veículo');
+      return el('div', {}, cab, corpo);
+    }
+
+    function desenharCliente(c) {
+      const veics = el('section', { class: 'card' }, el('h2', {}, 'Veículos'), el('div', { class: 'msg msg-veic', style: 'margin-bottom:12px' }),
+        ...c.veiculos.map(v => cardVeiculo(c.id, v)), el('div', { style: 'margin-top:12px' }, cardVeiculo(c.id, {})));
+      const hist = el('section', { class: 'card' }, el('h2', {}, 'Últimas entradas'),
+        ...(c.ordens.length ? c.ordens.map(o => el('div', { class: 'lista-item' },
+          el('a', { href: 'ordem.html?id=' + o.id }, `#${o.id} · ${o.modelo || ''} ${o.placa || ''}`),
+          el('span', {}, el('span', { class: 'st ' + o.status }, STATUS_NOME[o.status]), ' ', el('small', { style: 'display:inline' }, dataHora(o.entrada_em)))))
+          : [el('div', { class: 'vazio' }, 'Nenhuma entrada ainda.')]));
+      painel.replaceChildren(formCliente(c), veics, hist);
+    }
+
+    const STATUS_NOME = { fila: 'Na fila', execucao: 'Em execução', pronto: 'Pronto', entregue: 'Entregue', cancelado: 'Cancelado' };
+
+    async function abrir(id) {
+      try { desenharCliente(await API.req('/api/clientes/' + id)); painel.scrollIntoView({ behavior: 'smooth' }); }
+      catch (e) { mostrarMsg(document.getElementById('msg'), e.message); }
+    }
+
+    document.getElementById('busca').addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(buscar, 300); });
+    document.getElementById('btn-novo').addEventListener('click', () => { painel.replaceChildren(formCliente()); painel.querySelector('input').focus(); });
+
+    (async () => {
+      try {
+        await montarLayout('clientes');
+        buscar();
+        if (param('id')) abrir(param('id'));
+      } catch (e) { mostrarMsg(document.getElementById('msg'), e.message); }
+    })();
+  </script>
+</body>
+</html>
