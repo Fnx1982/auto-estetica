@@ -43,7 +43,7 @@
         <section class="card col" style="flex:1.3 1 480px">
           <h2 style="margin:0">Avarias registradas na entrada</h2>
           <div class="linha" style="gap:20px">
-            <div id="mapa" style="flex:none;max-width:100%;overflow-x:auto"></div>
+            <div id="mapa" style="flex:1 1 100%;min-width:0;overflow-x:auto"></div>
             <div class="col" style="flex:1 1 220px;gap:12px">
               <div class="alerta-box" style="background:#F0F9FF;border-color:#BAE6FD;display:flex;flex-direction:column;gap:10px">
                 <div class="dica" style="font-weight:600;text-transform:uppercase">Adicionar avaria</div>
@@ -107,7 +107,7 @@
         aviso.append(el('a', { class: 'botao whats', href: linkWhats(o.cliente_telefone, msg), target: '_blank', rel: 'noopener' }, 'Avisar cliente pelo WhatsApp'));
       }
 
-      document.getElementById('km').value = o.km || '';
+      document.getElementById('km').value = formatarKm(o.km);
       document.getElementById('objetos').value = o.objetos || '';
       document.getElementById('observacoes').value = o.observacoes || '';
       document.getElementById('colaborador').value = o.colaborador_id || '';
@@ -193,6 +193,7 @@
         ({ empresa } = await montarLayout('patio'));
         const colabs = await API.req('/api/colaboradores');
         document.getElementById('colaborador').replaceChildren(el('option', { value: '' }, '— sem responsável —'), ...colabs.map(c => el('option', { value: c.id }, c.nome)));
+        aplicarMascara(document.getElementById('km'), formatarKm);
         await recarregar();
         if (param('falhas')) mostrarMsg(document.getElementById('msg'), `${param('falhas')} foto(s) não foram enviadas. Adicione de novo pelo botão "+ Foto".`);
       } catch (e) { mostrarMsg(document.getElementById('msg'), e.message); }

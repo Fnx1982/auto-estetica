@@ -23,7 +23,7 @@
             <h2>Dados da entrada</h2>
             <div class="grade">
               <label>Colaborador responsável<select id="colaborador"></select></label>
-              <label>KM<input id="km" inputmode="numeric" maxlength="20"></label>
+              <label>KM<input id="km" inputmode="numeric" maxlength="9" placeholder="Ex.: 78.400"></label>
               <label class="inteiro">Objetos deixados no carro<input id="objetos" maxlength="300" placeholder="Ex.: cadeirinha, guarda-chuva"></label>
               <label class="inteiro">Observações<input id="observacoes" maxlength="500"></label>
             </div>
@@ -36,7 +36,7 @@
             <div class="chips" id="carrocerias"></div>
           </div>
           <div class="linha" style="gap:20px">
-            <div id="mapa" style="flex:none;max-width:100%;overflow-x:auto"></div>
+            <div id="mapa" style="flex:1 1 100%;min-width:0;overflow-x:auto"></div>
             <div class="col" style="flex:1 1 220px;gap:12px">
               <div class="alerta-box" style="background:#F0F9FF;border-color:#BAE6FD;display:flex;flex-direction:column;gap:10px">
                 <div class="dica" style="font-weight:600;text-transform:uppercase">Peça selecionada</div>
@@ -147,6 +147,7 @@
         const colabs = await API.req('/api/colaboradores');
         document.getElementById('colaborador').replaceChildren(el('option', { value: '' }, '— definir depois —'),
           ...colabs.map(c => el('option', { value: c.id, selected: c.id === usuario.id }, c.nome)));
+        aplicarMascara(document.getElementById('km'), formatarKm);
         desenharCarrocerias();
         atualizar();
       } catch (e) { mostrarMsg(document.getElementById('msg'), e.message); }

@@ -106,6 +106,29 @@ function linkWhats(tel, msg) {
   return 'https://wa.me/' + n + '?text=' + encodeURIComponent(msg);
 }
 
+// ---------- Máscaras ----------
+// (41) 9 9999-9999 para celular; (41) 3333-4444 para fixo
+function formatarTelefone(v) {
+  const d = String(v || '').replace(/\D/g, '').replace(/^55(?=\d{10,11}$)/, '').slice(0, 11);
+  if (d.length <= 2) return d ? '(' + d : '';
+  if (d.length <= 6) return `(${d.slice(0, 2)}) ${d.slice(2)}`;
+  if (d.length <= 10) return `(${d.slice(0, 2)}) ${d.slice(2, 6)}-${d.slice(6)}`;
+  return `(${d.slice(0, 2)}) ${d.slice(2, 3)} ${d.slice(3, 7)}-${d.slice(7)}`;
+}
+
+// 100000 -> 100.000
+function formatarKm(v) {
+  const d = String(v || '').replace(/\D/g, '').replace(/^0+(?=\d)/, '').slice(0, 7);
+  return d.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+}
+
+function aplicarMascara(input, formatar) {
+  if (!input) return;
+  const aplicar = () => { input.value = formatar(input.value); };
+  input.addEventListener('input', aplicar);
+  aplicar();
+}
+
 function param(nome) {
   return new URLSearchParams(location.search).get(nome);
 }

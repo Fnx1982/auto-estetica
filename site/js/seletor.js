@@ -32,9 +32,11 @@ function criarSeletorVeiculo(alvo, { aoMudar = () => {} } = {}) {
   function desenharNovo() {
     modoNovo = true; cliente = null; veiculo = null;
     camposNovo.nome = el('input', { maxlength: 80, required: true });
-    camposNovo.telefone = el('input', { maxlength: 20, inputmode: 'tel', placeholder: '(41) 99999-0000' });
+    camposNovo.telefone = el('input', { maxlength: 16, inputmode: 'tel', placeholder: '(41) 9 9999-9999' });
     fvNovo = formVeiculo({});
-    fvNovo.carroceria.addEventListener('change', () => aoMudar({ carroceria: fvNovo.carroceria.value, porte: 'M' }, null));
+    const avisarNovo = () => aoMudar({ carroceria: fvNovo.carroceria.value, porte: fvNovo.porte.value }, null);
+    fvNovo.carroceria.addEventListener('change', avisarNovo);
+    fvNovo.porte.addEventListener('change', avisarNovo);
     alvo.replaceChildren(
       el('div', { class: 'acoes', style: 'justify-content:space-between;margin-bottom:10px' },
         el('h2', { style: 'margin:0' }, 'Cliente novo'),
@@ -42,7 +44,8 @@ function criarSeletorVeiculo(alvo, { aoMudar = () => {} } = {}) {
       el('div', { class: 'grade', style: 'margin-bottom:14px' },
         el('label', {}, 'Nome do cliente', camposNovo.nome), el('label', {}, 'WhatsApp', camposNovo.telefone)),
       fvNovo.el);
-    aoMudar({ carroceria: fvNovo.carroceria.value, porte: 'M' }, null);
+    avisarNovo();
+    aplicarMascara(camposNovo.telefone, formatarTelefone);
   }
 
   function desenharEscolhido() {

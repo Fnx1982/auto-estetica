@@ -38,7 +38,7 @@
           <label>Razão social<input name="razao_social" maxlength="120"></label>
           <label>CNPJ / CPF<input name="documento" maxlength="20" inputmode="numeric"></label>
           <label>Inscrição municipal<input name="inscricao_municipal" maxlength="30"></label>
-          <label>WhatsApp da empresa<input name="whatsapp" maxlength="20" inputmode="tel" placeholder="(41) 90000-0000"></label>
+          <label>WhatsApp da empresa<input name="whatsapp" maxlength="16" inputmode="tel" placeholder="(41) 9 9999-9999"></label>
           <label>Instagram<input name="instagram" maxlength="60" placeholder="@suaempresa"></label>
           <label class="inteiro">Endereço<input name="endereco" maxlength="200" placeholder="Rua, número, bairro, cidade/UF"></label>
           <label>Horário de funcionamento<input name="horario" maxlength="120" placeholder="Seg–Sex 8h–18h · Sáb 8h–12h"></label>
@@ -108,6 +108,7 @@
       try {
         const { empresa } = await montarLayout('empresa', { somenteAdmin: true });
         preencher(empresa);
+        aplicarMascara(form.elements.whatsapp, formatarTelefone);
       } catch (e) { mostrarMsg(msgEmpresa, e.message); }
     })();
   </script>

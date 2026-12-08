@@ -56,11 +56,12 @@
         el('h2', {}, c.id ? 'Dados do cliente' : 'Novo cliente'),
         el('div', { class: 'grade' },
           el('label', {}, 'Nome', el('input', { name: 'nome', required: true, maxlength: 80, value: c.nome || '' })),
-          el('label', {}, 'WhatsApp', el('input', { name: 'telefone', maxlength: 20, inputmode: 'tel', placeholder: '(41) 99999-0000', value: c.telefone || '' })),
+          el('label', {}, 'WhatsApp', el('input', { name: 'telefone', maxlength: 16, inputmode: 'tel', placeholder: '(41) 9 9999-9999', value: c.telefone || '' })),
           el('label', {}, 'E-mail', el('input', { name: 'email', type: 'email', maxlength: 120, value: c.email || '' })),
           el('label', {}, 'Observações', el('input', { name: 'observacoes', maxlength: 500, value: c.observacoes || '' }))),
         el('div', { class: 'msg', style: 'margin-top:14px' }),
         el('div', { class: 'acoes', style: 'margin-top:16px' }, el('button', { class: 'botao', type: 'submit' }, c.id ? 'Salvar' : 'Cadastrar cliente')));
+      aplicarMascara(f.querySelector('[name=telefone]'), formatarTelefone);
       f.addEventListener('submit', async (ev) => {
         ev.preventDefault();
         const msg = f.querySelector('.msg');
