@@ -239,7 +239,7 @@ function somarMeses(data, meses) {
 function hojeISO() { return new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' }); }
 
 // ---------- Crédito do desenvolvedor (aparece no menu e nas páginas públicas) ----------
-const CREDITO = { texto: 'Created by @yanvictor', link: '' }; // link opcional, ex.: 'https://instagram.com/seu_usuario'
+const CREDITO = { texto: 'Created by @yanszaida', link: 'https://www.instagram.com/yanszaida/' }; 
 function creditoEl(extra) {
   const c = CREDITO.link ? el('a', { href: CREDITO.link, target: '_blank', rel: 'noopener' }, CREDITO.texto) : el('span', {}, CREDITO.texto);
   return el('div', { class: 'credito' }, extra || null, extra ? ' · ' : null, c);
