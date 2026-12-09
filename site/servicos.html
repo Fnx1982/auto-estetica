@@ -103,13 +103,31 @@
     }
 
     function desenhar(lista) {
-      const linhas = lista.map(s => el('tr', { style: s.ativo ? '' : 'opacity:.5' },
-        el('td', {}, el('b', {}, s.nome), s.ativo ? '' : ' (desativado)', s.descricao ? el('div', { class: 'dica' }, s.descricao) : null),
+      const linhas = lista.map(s => el('tr', { style: s.ativo ? '' : 'background:#F9FAFB' },
+        el('td', {}, el('b', { style: s.ativo ? '' : 'color:#6B7280' }, s.nome), s.ativo ? null : el('span', { class: 'st fila', style: 'margin-left:8px' }, 'Pausado'),
+          s.descricao ? el('div', { class: 'dica' }, s.descricao) : null),
         el('td', {}, moeda(s.preco_p)), el('td', {}, moeda(s.preco_m)), el('td', {}, moeda(s.preco_g)),
         el('td', {}, textoPromo(s)),
-        el('td', { style: 'text-align:right' }, admin ? el('button', { class: 'botao sec peq', type: 'button', onclick: () => editar(s) }, 'Editar') : null)));
+        el('td', { style: 'text-align:right' }, admin ? el('div', { class: 'acoes', style: 'justify-content:flex-end;gap:6px;flex-wrap:nowrap' },
+          el('button', { class: 'botao sec peq', type: 'button', onclick: () => editar(s) }, 'Editar'),
+          el('button', { class: 'botao sec peq', type: 'button', title: s.ativo ? 'Some do orçamento até reativar' : 'Volta a aparecer no orçamento', onclick: () => pausar(s) }, s.ativo ? 'Pausar' : 'Reativar'),
+          el('button', { class: 'botao sec peq', type: 'button', style: 'color:#B91C1C', onclick: () => excluir(s) }, 'Excluir')) : null)));
       document.getElementById('linhas').replaceChildren(...linhas);
       if (!lista.length) document.getElementById('linhas').append(el('tr', {}, el('td', { colspan: 6, class: 'vazio' }, 'Nenhum serviço cadastrado ainda.')));
+    }
+
+    async function pausar(s) {
+      const msg = document.getElementById('msg');
+      if (s.ativo && !(await confirmar(`Pausar "${s.nome}"? Ele some dos novos orçamentos até você reativar. Orçamentos já feitos não mudam.`, { titulo: 'Pausar serviço', botao: 'Sim, pausar' }))) return;
+      try { desenhar(await API.req(`/api/servicos/${s.id}/ativo`, { metodo: 'POST', corpo: { ativo: !s.ativo } })); }
+      catch (e) { mostrarMsg(msg, e.message); }
+    }
+
+    async function excluir(s) {
+      const msg = document.getElementById('msg');
+      if (!(await confirmar(`Excluir o serviço "${s.nome}"? Orçamentos já feitos com ele continuam iguais. Se for só por um tempo, use Pausar.`))) return;
+      try { desenhar(await API.req('/api/servicos/' + s.id, { metodo: 'DELETE' })); if (editandoId === s.id) novo(); }
+      catch (e) { mostrarMsg(msg, e.message); }
     }
 
     function editar(s) {
