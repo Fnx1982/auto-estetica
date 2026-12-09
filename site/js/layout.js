@@ -9,6 +9,7 @@ const ITENS_MENU = [
   { id: 'servicos', nome: 'Serviços e preços', href: 'servicos.html' },
   { id: 'estoque', nome: 'Estoque', href: 'estoque.html' },
   { id: 'financeiro', nome: 'Financeiro', href: 'financeiro.html', admin: true },
+  { id: 'relatorios', nome: 'Relatórios', href: 'relatorios.html', admin: true },
   { id: 'usuarios', nome: 'Colaboradores', href: 'usuarios.html', admin: true },
   { id: 'empresa', nome: 'Empresa', href: 'empresa.html', admin: true }
 ];
@@ -35,7 +36,8 @@ async function montarLayout(paginaAtiva, { somenteAdmin = false } = {}) {
     nav,
     el('div', { class: 'menu-rodape' },
       el('div', {}, 'Logado como ', el('b', {}, usuario.nome), admin ? ' (admin)' : ''),
-      el('button', { type: 'button', onclick: sair }, 'Sair'))
+      el('button', { type: 'button', onclick: sair }, 'Sair'),
+      creditoEl(el('a', { href: 'politica.html', target: '_blank' }, 'Privacidade')))
   );
 
   const topo = el('div', { class: 'topo-mobile' },

@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Entrega do veículo</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap">
+  <link rel="stylesheet" href="css/estilo.css">
+  <style>
+    .pagina { max-width: 640px; margin: 0 auto; padding: 24px 16px 48px; display: flex; flex-direction: column; gap: 16px; }
+    .topo { display: flex; align-items: center; gap: 14px; }
+    .topo .marca-logo { width: 56px; height: 56px; font-size: 20px; }
+    .linha-check { display: flex; gap: 12px; align-items: flex-start; padding: 10px 0; border-bottom: 1px solid var(--borda); }
+    .linha-check:last-child { border-bottom: 0; }
+  </style>
+</head>
+<body>
+  <div class="pagina" id="pagina">
+    <div id="msg" class="msg"></div>
+    <div class="vazio" id="carregando">Carregando...</div>
+  </div>
+
+  <script src="js/config.js"></script>
+  <script src="js/api.js"></script>
+  <script>
+    const token = param('t') || '';
+    const pagina = document.getElementById('pagina');
+
+    function desenhar({ empresa, entrega: e }) {
+      aplicarCor(empresa.cor_principal);
+      document.title = 'Entrega #' + e.numero + ' · ' + empresa.nome_fantasia;
+      const msg = el('div', { class: 'msg' });
+      const url = (tipo, id) => `${window.API_URL}/api/publico/entregas/${token}/${tipo}/${id}`;
+      const abrir = (src) => { const z = el('div', { class: 'zoom', onclick: () => z.remove() }, el('img', { src, alt: 'Foto' })); document.body.append(z); };
+      const fotos = (lista, tipo, alt) => el('div', { class: 'fotos' }, lista.map(id => el('div', { class: 'foto' },
+        el('img', { src: url(tipo, id), alt, loading: 'lazy', onclick: () => abrir(url(tipo, id)) }))));
+
+      const ok = e.checklist.filter(i => i.ok === true).length;
+      const nok = e.checklist.filter(i => i.ok === false).length;
+      const resumo = nok ? `${ok} de ${e.checklist.length} itens OK · ${nok} com observação` : `${ok} de ${e.checklist.length} itens conferidos e OK`;
+
+      const confirmacao = e.confirmada_em
+        ? el('div', { class: 'msg ok' }, `Recebimento confirmado em ${dataHora(e.confirmada_em)}. Obrigado pela preferência!`)
+        : el('div', { style: 'display:flex;flex-direction:column;gap:8px' },
+            el('button', { class: 'botao', type: 'button', onclick: async () => {
+              if (!(await confirmar('Confirmar que você recebeu o veículo e conferiu o checklist?', { titulo: 'Confirmar recebimento', botao: 'Sim, recebi' }))) return;
+              try { desenhar(await API.req(`/api/publico/entregas/${token}/confirmar`, { metodo: 'POST' })); } catch (er) { mostrarMsg(msg, er.message); }
+            } }, 'Confirmar recebimento do veículo'),
+            el('span', { class: 'dica' }, 'Se algo não estiver certo, fale com a gente antes de confirmar.'));
+
+      const contato = empresa.whatsapp ? el('a', { class: 'botao whats', target: '_blank', rel: 'noopener', style: 'align-self:center',
+        href: linkWhats(empresa.whatsapp, `Olá! Sobre a entrega #${e.numero} (${e.veiculo}${e.placa ? ' · ' + e.placa : ''}): `) }, 'Falar com a empresa') : null;
+
+      pagina.replaceChildren(...[
+        el('div', { class: 'topo' }, logoEl(empresa), el('div', {}, el('h1', { style: 'margin:0;font-size:22px' }, empresa.nome_fantasia),
+          el('div', { class: 'dica', style: 'font-size:13px' }, [empresa.endereco, empresa.horario].filter(Boolean).join(' · ')))),
+        el('section', { class: 'card', style: 'display:flex;flex-direction:column;gap:6px' },
+          el('h2', { style: 'margin:0 0 4px' }, `Checklist de entrega #${e.numero}`),
+          el('div', {}, `Olá, ${e.cliente}! Veículo: `, el('b', {}, e.veiculo || 'veículo'), e.placa ? ' · ' + e.placa : ''),
+          el('div', { class: 'dica' }, `Entrada em ${dataHora(e.entrada_em)}` + (e.checklist_em ? ` · conferido em ${dataHora(e.checklist_em)}` : '')),
+          el('div', { class: 'st ' + (nok ? 'alerta' : 'pronto'), style: 'align-self:flex-start;margin-top:6px' }, resumo),
+          el('div', { style: 'margin-top:8px' }, e.checklist.map(i => el('div', { class: 'linha-check' },
+            el('span', { class: 'sinal ' + (i.ok === true ? 'ok' : i.ok === false ? 'nok' : 'nd'), 'aria-label': i.ok === true ? 'OK' : i.ok === false ? 'Com observação' : 'Não conferido' },
+              i.ok === true ? '✓' : i.ok === false ? '!' : '–'),
+            el('div', {}, el('div', { style: 'font-weight:600' }, i.item), i.obs ? el('div', { class: 'dica', style: 'font-size:14px' }, i.obs) : null)))),
+          e.obs ? el('div', { class: 'alerta-box', style: 'margin-top:8px;background:#F0F9FF;border-color:#BAE6FD' }, e.obs) : null),
+        e.fotos.length ? el('section', { class: 'card' }, el('h2', {}, 'Fotos do veículo pronto'), fotos(e.fotos, 'fotos', 'Veículo pronto')) : null,
+        e.avarias.length ? el('section', { class: 'card' }, el('h2', {}, 'Avarias que já existiam na chegada'),
+          el('p', { class: 'dica', style: 'margin:0 0 10px' }, 'Registradas na vistoria de entrada, antes do serviço.'),
+          ...e.avarias.map(a => el('div', { class: 'lista-item', style: 'flex-direction:column;align-items:flex-start' },
+            el('b', {}, a.peca), a.descricao ? el('span', {}, a.descricao) : null, a.fotos.length ? fotos(a.fotos, 'avarias', a.peca) : null))) : null,
+        el('section', { class: 'card' }, confirmacao, msg),
+        contato,
+        creditoEl(el('a', { href: 'politica.html', target: '_blank' }, 'Política de privacidade'))].filter(Boolean));
+    }
+
+    (async () => {
+      if (!/^[a-f0-9]{48}$/.test(token)) { document.getElementById('carregando').remove(); mostrarMsg(document.getElementById('msg'), 'Link inválido.'); return; }
+      try { desenhar(await API.req('/api/publico/entregas/' + token)); }
+      catch (e) { document.getElementById('carregando').remove(); mostrarMsg(document.getElementById('msg'), e.message); }
+    })();
+  </script>
+</body>
+</html>

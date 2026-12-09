@@ -85,7 +85,8 @@
         blocoAvarias,
         empresa.chave_pix && o.status === 'aprovado' ? el('section', { class: 'card' }, el('h2', {}, 'Chave PIX'), el('div', { style: 'font-size:16px;word-break:break-all' }, empresa.chave_pix)) : null,
         empresa.rodape_orcamento ? el('p', { class: 'dica', style: 'text-align:center' }, empresa.rodape_orcamento) : null,
-        contato.length ? el('div', { class: 'acoes', style: 'justify-content:center' }, ...contato) : null].filter(Boolean));
+        contato.length ? el('div', { class: 'acoes', style: 'justify-content:center' }, ...contato) : null,
+        creditoEl(el('a', { href: 'politica.html', target: '_blank' }, 'Política de privacidade'))].filter(Boolean));
     }
 
     (async () => {

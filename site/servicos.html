@@ -71,8 +71,10 @@
           <label>Validade do orçamento (dias)<input name="validade_dias" type="number" min="1" max="90"></label>
         </div>
         <label style="flex-direction:row;align-items:center;gap:8px;margin-top:14px"><input type="checkbox" name="promo_acumula" style="width:auto"> Item em promoção também ganha o desconto da forma de pagamento</label>
+        <h2 style="margin-top:22px">Checklist de entrega padrão</h2>
+        <label>Um item por linha. Os serviços do orçamento aprovado entram no topo automaticamente.<textarea name="checklist_padrao" rows="8" maxlength="4000"></textarea></label>
         <div id="msg-config" class="msg" style="margin-top:14px"></div>
-        <div class="acoes" style="margin-top:16px"><button class="botao" type="submit">Salvar descontos</button></div>
+        <div class="acoes" style="margin-top:16px"><button class="botao" type="submit">Salvar configurações</button></div>
       </form>
     </main>
   </div>
@@ -173,14 +175,17 @@
       limparMsg(msg);
       const d = Object.fromEntries(new FormData(formCfg));
       d.promo_acumula = formCfg.promo_acumula.checked;
-      try { preencherCfg(await API.req('/api/config', { metodo: 'PUT', corpo: d })); mostrarMsg(msg, 'Descontos salvos.', 'ok'); }
+      d.checklist_padrao = String(d.checklist_padrao || '').split('\n').map(x => x.trim()).filter(Boolean);
+      try { preencherCfg(await API.req('/api/config', { metodo: 'PUT', corpo: d })); mostrarMsg(msg, 'Configurações salvas.', 'ok'); }
       catch (e) { mostrarMsg(msg, e.message); }
     });
 
     function preencherCfg(c) {
       for (const campo of formCfg.elements) {
         if (!campo.name) continue;
-        if (campo.type === 'checkbox') campo.checked = !!c[campo.name]; else campo.value = c[campo.name];
+        if (campo.type === 'checkbox') campo.checked = !!c[campo.name];
+        else if (campo.name === 'checklist_padrao') campo.value = (c.checklist_padrao || []).join('\n');
+        else campo.value = c[campo.name];
       }
     }
 

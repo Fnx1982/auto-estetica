@@ -113,7 +113,26 @@
           el('a', { href: 'ordem.html?id=' + o.id }, `#${o.id} · ${o.modelo || ''} ${o.placa || ''}`),
           el('span', {}, el('span', { class: 'st ' + o.status }, STATUS_NOME[o.status]), ' ', el('small', { style: 'display:inline' }, dataHora(o.entrada_em)))))
           : [el('div', { class: 'vazio' }, 'Nenhuma entrada ainda.')]));
-      painel.replaceChildren(formCliente(c), veics, hist);
+      painel.replaceChildren(...[formCliente(c), veics, hist, admin ? cardLgpd(c) : null].filter(Boolean));
+    }
+
+    // Direitos do titular (LGPD): ver/baixar os dados e anonimizar
+    function cardLgpd(c) {
+      const msg = el('div', { class: 'msg', style: 'margin-top:12px' });
+      return el('section', { class: 'card' },
+        el('h2', {}, 'LGPD: pedido do cliente'),
+        el('p', { class: 'dica', style: 'font-size:14px;margin:-6px 0 12px' }, 'Se o cliente pedir uma cópia dos dados dele ou pedir para apagar, use os botões abaixo. O histórico financeiro é mantido sem os dados pessoais, porque a empresa precisa guardar os registros contábeis.'),
+        el('div', { class: 'acoes' },
+          el('a', { class: 'botao sec', style: 'text-decoration:none', href: `relatorios.html?aba=clientes&cliente=${c.id}` }, 'Histórico e relatório'),
+          el('button', { class: 'botao sec', type: 'button', onclick: async () => {
+            try { await baixarProtegido(`/api/clientes/${c.id}/dados`, `dados-cliente-${c.id}.json`); } catch (e) { mostrarMsg(msg, e.message); }
+          } }, 'Baixar dados do cliente'),
+          el('button', { class: 'botao perigo', type: 'button', onclick: async () => {
+            if (!(await confirmar(`Apagar os dados pessoais de ${c.nome}? Nome, telefone, e-mail, placas, observações e todas as fotos serão apagados para sempre. Os valores pagos continuam no financeiro, sem o nome. Não dá para desfazer.`, { titulo: 'Anonimizar cliente', botao: 'Sim, apagar os dados', perigo: true }))) return;
+            try { await API.req(`/api/clientes/${c.id}/anonimizar`, { metodo: 'POST' }); await abrir(c.id); buscar(); }
+            catch (e) { mostrarMsg(msg, e.message); }
+          } }, 'Apagar dados pessoais (anonimizar)')),
+        msg);
     }
 
     const STATUS_NOME = { fila: 'Na fila', execucao: 'Em execução', pronto: 'Pronto', entregue: 'Entregue', cancelado: 'Cancelado' };

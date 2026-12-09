@@ -37,6 +37,7 @@
       </form>
 
       <div id="msg-geral" class="msg"></div>
+      <div id="credito"></div>
     </div>
   </div>
 
@@ -45,6 +46,8 @@
   <script>
     const formLogin = document.getElementById('form-login');
     const formSetup = document.getElementById('form-setup');
+
+    document.getElementById('credito').append(creditoEl(el('a', { href: 'politica.html', target: '_blank' }, 'Política de privacidade')));
 
     async function iniciar() {
       if (API.token()) { location.href = 'painel.html'; return; }

@@ -86,7 +86,7 @@ function dataHora(s) {
 
 // "2026-12-02" -> "02/12/2026"
 function dataBR(s) {
-  return s ? s.split('-').reverse().join('/') : '';
+  return s ? String(s).slice(0, 10).split('-').reverse().join('/') : '';
 }
 
 function veiculoTexto(v) {
@@ -237,3 +237,28 @@ function somarMeses(data, meses) {
   return alvo.toLocaleDateString('en-CA');
 }
 function hojeISO() { return new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' }); }
+
+// ---------- Crédito do desenvolvedor (aparece no menu e nas páginas públicas) ----------
+const CREDITO = { texto: 'Created by @yanvictor', link: '' }; // link opcional, ex.: 'https://instagram.com/seu_usuario'
+function creditoEl(extra) {
+  const c = CREDITO.link ? el('a', { href: CREDITO.link, target: '_blank', rel: 'noopener' }, CREDITO.texto) : el('span', {}, CREDITO.texto);
+  return el('div', { class: 'credito' }, extra || null, extra ? ' · ' : null, c);
+}
+
+// Baixa um arquivo que exige login (backup, dados do cliente)
+async function baixarProtegido(caminho, nome) {
+  const r = await fetch(window.API_URL + caminho, { headers: { Authorization: 'Bearer ' + API.token() } });
+  if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.erro || 'Não foi possível baixar o arquivo.'); }
+  salvarBlob(await r.blob(), nome);
+}
+function salvarBlob(blob, nome) {
+  const url = URL.createObjectURL(blob);
+  const a = el('a', { href: url, download: nome });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+// Planilha CSV (abre no Excel com acentos e ; como separador)
+function baixarCSV(nome, linhas) {
+  const esc = (v) => { const s = v == null ? '' : typeof v === 'number' ? String(v).replace('.', ',') : String(v); return /[;"\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+  salvarBlob(new Blob(['﻿' + linhas.map(l => l.map(esc).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' }), nome);
+}

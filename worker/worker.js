@@ -18,7 +18,7 @@ const PBKDF2_ITER = 100000;    // máximo aceito pelo Workers
 
 const CAMPOS_EMPRESA = [
   'nome_fantasia', 'razao_social', 'documento', 'inscricao_municipal', 'whatsapp',
-  'instagram', 'endereco', 'horario', 'chave_pix', 'rodape_orcamento', 'cor_principal'
+  'instagram', 'endereco', 'horario', 'chave_pix', 'rodape_orcamento', 'cor_principal', 'email_privacidade'
 ];
 
 export default {
@@ -64,6 +64,14 @@ async function rotear(req, env) {
     if (pub[3] && m === 'GET') return fotoPublica(env, pub[1], Number(pub[3]));
   }
 
+  const ent = p.match(/^\/api\/publico\/entregas\/([a-f0-9]{48})(?:\/(confirmar|fotos\/(\d+)|avarias\/(\d+)))?$/);
+  if (ent) {
+    if (!ent[2] && m === 'GET') return entregaPublica(env, ent[1]);
+    if (ent[2] === 'confirmar' && m === 'POST') return confirmarEntrega(env, ent[1]);
+    if (ent[3] && m === 'GET') return fotoEntregaPublica(env, ent[1], Number(ent[3]));
+    if (ent[4] && m === 'GET') return fotoAvariaEntregaPublica(env, ent[1], Number(ent[4]));
+  }
+
   const eu = await autenticar(req, env);
   const r = await rotasGestao(req, env, eu, p, m);
   if (r) return r;
@@ -92,7 +100,8 @@ async function status(env) {
   const e = await lerEmpresa(env);
   return json({
     configurado: r.n > 0,
-    empresa: { nome_fantasia: e.nome_fantasia, cor_principal: e.cor_principal, logo_key: e.logo_key }
+    empresa: { nome_fantasia: e.nome_fantasia, cor_principal: e.cor_principal, logo_key: e.logo_key, razao_social: e.razao_social,
+      documento: e.documento, endereco: e.endereco, whatsapp: e.whatsapp, email_privacidade: e.email_privacidade }
   });
 }
 
@@ -339,6 +348,19 @@ async function rotasGestao(req, env, eu, p, m) {
   if (p === '/api/servicos' && m === 'GET') return listarServicos(env);
   if (p === '/api/servicos' && m === 'POST') { exigirAdmin(eu); return salvarServico(req, env, null); }
   if ((x = p.match(/^\/api\/servicos\/(\d+)$/)) && m === 'PUT') { exigirAdmin(eu); return salvarServico(req, env, Number(x[1])); }
+  if ((x = p.match(/^\/api\/servicos\/(\d+)$/)) && m === 'DELETE') {
+    exigirAdmin(eu);
+    const r = await env.DB.prepare('DELETE FROM servicos WHERE id = ?').bind(Number(x[1])).run();
+    if (!r.meta.changes) throw erro(404, 'Serviço não encontrado.');
+    return listarServicos(env);
+  }
+  if ((x = p.match(/^\/api\/servicos\/(\d+)\/ativo$/)) && m === 'POST') {
+    exigirAdmin(eu);
+    const b = await corpo(req);
+    const r = await env.DB.prepare('UPDATE servicos SET ativo = ? WHERE id = ?').bind(b.ativo ? 1 : 0, Number(x[1])).run();
+    if (!r.meta.changes) throw erro(404, 'Serviço não encontrado.');
+    return listarServicos(env);
+  }
 
   // Colaboradores (lista simples para selects)
   if (p === '/api/colaboradores' && m === 'GET') {
@@ -369,6 +391,27 @@ async function rotasGestao(req, env, eu, p, m) {
   if ((x = p.match(/^\/api\/ordens\/(\d+)\/avarias$/)) && m === 'POST') return criarAvaria(req, env, Number(x[1]));
   if ((x = p.match(/^\/api\/ordens\/(\d+)\/receber$/)) && m === 'POST') return receberOrdem(req, env, eu, Number(x[1]));
   if ((x = p.match(/^\/api\/ordens\/(\d+)\/parcelar$/)) && m === 'POST') return parcelarOrdem(req, env, eu, Number(x[1]));
+  if ((x = p.match(/^\/api\/ordens\/(\d+)\/checklist$/)) && m === 'PUT') return salvarChecklist(req, env, eu, Number(x[1]));
+  if ((x = p.match(/^\/api\/ordens\/(\d+)\/fotos-entrega$/)) && m === 'POST') return enviarFotoEntrega(req, env, Number(x[1]));
+  if ((x = p.match(/^\/api\/fotos-entrega\/(\d+)$/))) {
+    if (m === 'GET') return servirFotoEntrega(env, Number(x[1]));
+    if (m === 'DELETE') return excluirFotoEntrega(env, Number(x[1]));
+  }
+  // Relatórios, backup e LGPD (só administrador)
+  if (p.startsWith('/api/relatorios/') || p === '/api/backup' || /^\/api\/clientes\/\d+\/(dados|anonimizar)$/.test(p)) {
+    exigirAdmin(eu);
+    const q = new URL(req.url).searchParams;
+    const de = q.get('de') || hojeSP().data.slice(0, 8) + '01', ate = q.get('ate') || hojeSP().data;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(de) || !/^\d{4}-\d{2}-\d{2}$/.test(ate)) throw erro(400, 'Período inválido.');
+    if (p === '/api/relatorios/empresa' && m === 'GET') return relatorioEmpresa(env, de, ate);
+    if (p === '/api/relatorios/clientes' && m === 'GET') return relatorioClientes(env, de, ate);
+    if ((x = p.match(/^\/api\/relatorios\/clientes\/(\d+)$/)) && m === 'GET') return relatorioCliente(env, Number(x[1]));
+    if (p === '/api/relatorios/funcionarios' && m === 'GET') return relatorioFuncionarios(env, de, ate);
+    if ((x = p.match(/^\/api\/relatorios\/funcionarios\/(\d+)$/)) && m === 'GET') return relacaoPagamento(env, Number(x[1]), q.get('mes') || hojeSP().data.slice(0, 7));
+    if (p === '/api/backup' && m === 'GET') return backup(env);
+    if ((x = p.match(/^\/api\/clientes\/(\d+)\/dados$/)) && m === 'GET') return dadosDoCliente(env, Number(x[1]));
+    if ((x = p.match(/^\/api\/clientes\/(\d+)\/anonimizar$/)) && m === 'POST') return anonimizarCliente(env, Number(x[1]));
+  }
   if ((x = p.match(/^\/api\/avarias\/(\d+)$/)) && m === 'DELETE') return excluirAvaria(env, Number(x[1]));
   if ((x = p.match(/^\/api\/avarias\/(\d+)\/fotos$/)) && m === 'POST') return enviarFoto(req, env, Number(x[1]));
   if ((x = p.match(/^\/api\/fotos\/(\d+)$/))) {
@@ -423,8 +466,14 @@ function hojeSP(somaDias = 0) {
 }
 
 // ---------------- Configuração ----------------
+const CHECKLIST_PADRAO = ['Lataria limpa e seca', 'Vidros limpos por dentro e por fora', 'Interior aspirado', 'Painel e plásticos limpos',
+  'Rodas e pneus limpos', 'Pretinho nos pneus', 'Tapetes limpos e no lugar', 'Porta-malas limpo', 'Objetos do cliente no lugar', 'Nenhuma avaria nova'];
+
 async function lerConfig(env) {
-  return await env.DB.prepare('SELECT * FROM config WHERE id = 1').first();
+  const c = await env.DB.prepare('SELECT * FROM config WHERE id = 1').first();
+  let lista = null;
+  try { lista = c.checklist_padrao ? JSON.parse(c.checklist_padrao) : null; } catch { lista = null; }
+  return { ...c, checklist_padrao: Array.isArray(lista) && lista.length ? lista : CHECKLIST_PADRAO };
 }
 
 async function salvarConfig(req, env) {
@@ -437,6 +486,10 @@ async function salvarConfig(req, env) {
     if (c === 'promo_acumula') v = b[c] ? 1 : 0;
     else if (!Number.isFinite(v) || v < 0 || v > (c === 'validade_dias' ? 90 : 100)) throw erro(400, `Valor inválido em ${c}.`);
     sets.push(`${c} = ?`); vals.push(c === 'validade_dias' ? Math.round(v) : v);
+  }
+  if (Array.isArray(b.checklist_padrao)) {
+    const lista = b.checklist_padrao.map(x => String(x || '').trim().slice(0, 120)).filter(Boolean).slice(0, 40);
+    sets.push('checklist_padrao = ?'); vals.push(lista.length ? JSON.stringify(lista) : null);
   }
   if (!sets.length) throw erro(400, 'Nada para salvar.');
   await env.DB.prepare(`UPDATE config SET ${sets.join(', ')} WHERE id = 1`).bind(...vals).run();
@@ -615,8 +668,18 @@ async function detalheOrdem(env, id) {
   const pag = await env.DB.prepare(`SELECT id, valor, forma_pagamento, data, descricao, status, parcela, comprovante_key IS NOT NULL AS tem_comprovante
     FROM lancamentos WHERE ordem_id = ? AND tipo = 'entrada' ORDER BY status = 'pendente', data, id`).bind(id).all();
   const aprovado = orc.results.find(x => x.status === 'aprovado');
+  const fe = await env.DB.prepare('SELECT id FROM fotos_entrega WHERE ordem_id = ? ORDER BY id').bind(id).all();
+  let checklist = null;
+  try { checklist = o.checklist ? JSON.parse(o.checklist) : null; } catch { checklist = null; }
+  let sugerido = null;
+  if (!checklist) {
+    const servicos = aprovado ? (await env.DB.prepare('SELECT nome FROM orcamento_itens WHERE orcamento_id = ? ORDER BY id').bind(aprovado.id).all()).results.map(i => 'Serviço realizado: ' + i.nome) : [];
+    sugerido = [...servicos, ...(await lerConfig(env)).checklist_padrao].map(item => ({ item, ok: null, obs: '' }));
+  }
   return {
     ...o,
+    checklist: checklist || sugerido, checklist_salvo: !!checklist,
+    fotos_entrega: fe.results.map(f => f.id),
     pagamentos: pag.results,
     valor_sugerido: aprovado ? aprovado.total : (orc.results[0] ? orc.results[0].total : null),
     valor_total: o.valor_combinado ?? (aprovado ? aprovado.total : (orc.results[0] ? orc.results[0].total : null)),
@@ -1212,6 +1275,239 @@ async function pagarColaborador(req, env, eu) {
     VALUES ('saida', ?, ?, ?, ?, ?, ?, ?)`)
     .bind(tipo, `${tipo === 'salario' ? 'Salário' : 'Comissão'} ${m}/${ano} · ${u.nome}`, valor, hojeSP().data, u.id, mes, eu.id).run();
   return financeiro(env, mes);
+}
+
+// ============================================================
+// ETAPA 5 — checklist de entrega, relatórios, backup e LGPD
+// ============================================================
+
+// ---------------- Checklist de entrega ----------------
+async function salvarChecklist(req, env, eu, id) {
+  const b = await corpo(req);
+  const o = await env.DB.prepare('SELECT id, entrega_token FROM ordens WHERE id = ?').bind(id).first();
+  if (!o) throw erro(404, 'Entrada não encontrada.');
+  const itens = (Array.isArray(b.itens) ? b.itens : []).slice(0, 40).map(i => ({
+    item: String(i.item || '').trim().slice(0, 120),
+    ok: i.ok === true ? true : i.ok === false ? false : null,
+    obs: String(i.obs || '').trim().slice(0, 200)
+  })).filter(i => i.item);
+  if (!itens.length) throw erro(400, 'O checklist precisa de pelo menos um item.');
+  const token = o.entrega_token || tokenAleatorio().slice(0, 48);
+  await env.DB.prepare("UPDATE ordens SET checklist = ?, checklist_obs = ?, checklist_em = datetime('now'), checklist_por = ?, entrega_token = ? WHERE id = ?")
+    .bind(JSON.stringify(itens), String(b.obs || '').trim().slice(0, 500) || null, eu.id, token, id).run();
+  return json(await detalheOrdem(env, id));
+}
+
+async function enviarFotoEntrega(req, env, ordemId) {
+  if (!env.ARQUIVOS) throw erro(500, 'Bucket R2 não vinculado ao Worker (binding ARQUIVOS).');
+  const o = await env.DB.prepare('SELECT id FROM ordens WHERE id = ?').bind(ordemId).first();
+  if (!o) throw erro(404, 'Entrada não encontrada.');
+  const tipos = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+  const tipo = (req.headers.get('Content-Type') || '').split(';')[0].trim();
+  if (!tipos[tipo]) throw erro(400, 'Envie a foto em JPG, PNG ou WEBP.');
+  const dados = await req.arrayBuffer();
+  if (!dados.byteLength || dados.byteLength > FOTO_MAX_BYTES) throw erro(400, 'Foto vazia ou maior que 5 MB.');
+  const key = `fotos/ordem-${ordemId}/entrega-${tokenAleatorio().slice(0, 16)}.${tipos[tipo]}`;
+  await env.ARQUIVOS.put(key, dados, { httpMetadata: { contentType: tipo } });
+  const r = await env.DB.prepare('INSERT INTO fotos_entrega (ordem_id, arquivo_key) VALUES (?, ?)').bind(ordemId, key).run();
+  return json({ id: r.meta.last_row_id }, 201);
+}
+
+async function servirFotoEntrega(env, id) {
+  const f = await env.DB.prepare('SELECT arquivo_key FROM fotos_entrega WHERE id = ?').bind(id).first();
+  if (!f) throw erro(404, 'Foto não encontrada.');
+  return respostaArquivo(env, f.arquivo_key);
+}
+
+async function excluirFotoEntrega(env, id) {
+  const f = await env.DB.prepare('SELECT arquivo_key FROM fotos_entrega WHERE id = ?').bind(id).first();
+  if (!f) throw erro(404, 'Foto não encontrada.');
+  if (env.ARQUIVOS) await env.ARQUIVOS.delete(f.arquivo_key);
+  await env.DB.prepare('DELETE FROM fotos_entrega WHERE id = ?').bind(id).run();
+  return json({ ok: true });
+}
+
+async function entregaPublica(env, token) {
+  const o = await env.DB.prepare('SELECT id FROM ordens WHERE entrega_token = ?').bind(token).first();
+  if (!o) throw erro(404, 'Relatório de entrega não encontrado.');
+  const d = await detalheOrdem(env, o.id);
+  const e = await lerEmpresa(env);
+  return json({
+    empresa: { nome_fantasia: e.nome_fantasia, cor_principal: e.cor_principal, logo_key: e.logo_key, whatsapp: e.whatsapp, endereco: e.endereco, horario: e.horario },
+    entrega: {
+      numero: d.id, cliente: String(d.cliente_nome).split(' ')[0], veiculo: [d.marca, d.modelo, d.ano].filter(Boolean).join(' '), placa: d.placa,
+      entrada_em: d.entrada_em, checklist_em: d.checklist_em, confirmada_em: d.entrega_confirmada_em, status: d.status,
+      checklist: d.checklist_salvo ? d.checklist : [], obs: d.checklist_obs, fotos: d.fotos_entrega,
+      avarias: d.avarias.map(a => ({ peca: a.peca, descricao: a.descricao, fotos: a.fotos }))
+    }
+  });
+}
+
+async function confirmarEntrega(env, token) {
+  const o = await env.DB.prepare('SELECT id, entrega_confirmada_em FROM ordens WHERE entrega_token = ?').bind(token).first();
+  if (!o) throw erro(404, 'Relatório de entrega não encontrado.');
+  if (!o.entrega_confirmada_em) await env.DB.prepare("UPDATE ordens SET entrega_confirmada_em = datetime('now') WHERE id = ?").bind(o.id).run();
+  return entregaPublica(env, token);
+}
+
+async function fotoEntregaPublica(env, token, fotoId) {
+  const f = await env.DB.prepare('SELECT f.arquivo_key FROM fotos_entrega f JOIN ordens o ON o.id = f.ordem_id WHERE f.id = ? AND o.entrega_token = ?').bind(fotoId, token).first();
+  if (!f) throw erro(404, 'Foto não encontrada.');
+  return respostaArquivo(env, f.arquivo_key);
+}
+
+async function fotoAvariaEntregaPublica(env, token, fotoId) {
+  const f = await env.DB.prepare(`SELECT f.arquivo_key FROM fotos f JOIN avarias a ON a.id = f.avaria_id JOIN ordens o ON o.id = a.ordem_id
+    WHERE f.id = ? AND o.entrega_token = ?`).bind(fotoId, token).first();
+  if (!f) throw erro(404, 'Foto não encontrada.');
+  return respostaArquivo(env, f.arquivo_key);
+}
+
+// ---------------- Relatórios ----------------
+async function relatorioEmpresa(env, de, ate) {
+  const [lanc, formas, carros, ordensPer, servicos, receber] = await env.DB.batch([
+    env.DB.prepare("SELECT tipo, categoria, COALESCE(SUM(valor),0) AS total, COUNT(*) AS n FROM lancamentos WHERE status = 'pago' AND data BETWEEN ? AND ? GROUP BY tipo, categoria").bind(de, ate),
+    env.DB.prepare("SELECT forma_pagamento, COALESCE(SUM(valor),0) AS total FROM lancamentos WHERE status = 'pago' AND tipo = 'entrada' AND data BETWEEN ? AND ? GROUP BY forma_pagamento").bind(de, ate),
+    env.DB.prepare("SELECT COUNT(DISTINCT ordem_id) AS n, COALESCE(SUM(valor),0) AS total FROM lancamentos WHERE status = 'pago' AND tipo = 'entrada' AND categoria = 'servico' AND ordem_id IS NOT NULL AND data BETWEEN ? AND ?").bind(de, ate),
+    env.DB.prepare("SELECT status, COUNT(*) AS n FROM ordens WHERE date(entrada_em) BETWEEN ? AND ? GROUP BY status").bind(de, ate),
+    env.DB.prepare(`SELECT i.nome, COUNT(*) AS n, COALESCE(SUM(i.preco_final),0) AS total FROM orcamento_itens i JOIN orcamentos o ON o.id = i.orcamento_id
+      WHERE o.status = 'aprovado' AND date(COALESCE(o.respondido_em, o.criado_em)) BETWEEN ? AND ? GROUP BY i.nome ORDER BY total DESC LIMIT 15`).bind(de, ate),
+    env.DB.prepare("SELECT COALESCE(SUM(valor),0) AS total, COALESCE(SUM(CASE WHEN data < ? THEN valor ELSE 0 END),0) AS vencido, COUNT(*) AS n FROM lancamentos WHERE status = 'pendente'").bind(hojeSP().data)
+  ]);
+  const entradas = r2(lanc.results.filter(l => l.tipo === 'entrada').reduce((a, l) => a + l.total, 0));
+  const saidas = r2(lanc.results.filter(l => l.tipo === 'saida').reduce((a, l) => a + l.total, 0));
+  const c = carros.results[0];
+  return json({
+    de, ate, entradas, saidas, resultado: r2(entradas - saidas),
+    por_categoria: lanc.results.map(l => ({ ...l, nome: CATEGORIAS[l.tipo][l.categoria] || l.categoria, total: r2(l.total) })).sort((a, b) => b.total - a.total),
+    por_forma: formas.results.map(f => ({ forma: f.forma_pagamento || 'outros', total: r2(f.total) })),
+    carros_pagos: c.n, ticket_medio: c.n ? r2(c.total / c.n) : 0,
+    entradas_veiculos: ordensPer.results, servicos: servicos.results.map(x => ({ ...x, total: r2(x.total) })),
+    a_receber: { total: r2(receber.results[0].total), vencido: r2(receber.results[0].vencido), parcelas: receber.results[0].n }
+  });
+}
+
+async function relatorioClientes(env, de, ate) {
+  const r = await env.DB.prepare(`SELECT c.id, c.nome, c.telefone,
+      (SELECT COUNT(*) FROM ordens o WHERE o.cliente_id = c.id AND date(o.entrada_em) BETWEEN ?1 AND ?2) AS visitas,
+      (SELECT COALESCE(SUM(l.valor),0) FROM lancamentos l JOIN ordens o ON o.id = l.ordem_id WHERE o.cliente_id = c.id AND l.tipo = 'entrada' AND l.status = 'pago' AND l.data BETWEEN ?1 AND ?2) AS pago,
+      (SELECT COALESCE(SUM(l.valor),0) FROM lancamentos l JOIN ordens o ON o.id = l.ordem_id WHERE o.cliente_id = c.id AND l.tipo = 'entrada' AND l.status = 'pendente') AS a_receber,
+      (SELECT MAX(o.entrada_em) FROM ordens o WHERE o.cliente_id = c.id) AS ultima_visita
+    FROM clientes c ORDER BY pago DESC, visitas DESC, c.nome LIMIT 500`).bind(de, ate).all();
+  return json({ de, ate, clientes: r.results.filter(c => c.visitas || c.pago || c.a_receber).map(c => ({ ...c, pago: r2(c.pago), a_receber: r2(c.a_receber) })) });
+}
+
+async function relatorioCliente(env, id) {
+  const c = await env.DB.prepare('SELECT * FROM clientes WHERE id = ?').bind(id).first();
+  if (!c) throw erro(404, 'Cliente não encontrado.');
+  const [veic, ordens, lanc, orc] = await env.DB.batch([
+    env.DB.prepare('SELECT * FROM veiculos WHERE cliente_id = ?').bind(id),
+    env.DB.prepare(`SELECT o.id, o.status, o.entrada_em, o.saida_em, o.valor_combinado, v.modelo, v.placa,
+      (SELECT total FROM orcamentos q WHERE q.ordem_id = o.id AND q.status = 'aprovado' ORDER BY q.id DESC LIMIT 1) AS orcado
+      FROM ordens o JOIN veiculos v ON v.id = o.veiculo_id WHERE o.cliente_id = ? ORDER BY o.id DESC`).bind(id),
+    env.DB.prepare(`SELECT l.id, l.valor, l.data, l.status, l.forma_pagamento, l.parcela, l.ordem_id, l.descricao, l.comprovante_key IS NOT NULL AS tem_comprovante
+      FROM lancamentos l JOIN ordens o ON o.id = l.ordem_id WHERE o.cliente_id = ? AND l.tipo = 'entrada' ORDER BY l.data DESC, l.id DESC`).bind(id),
+    env.DB.prepare('SELECT id, status, total, criado_em FROM orcamentos WHERE cliente_id = ? ORDER BY id DESC').bind(id)
+  ]);
+  const pago = r2(lanc.results.filter(l => l.status === 'pago').reduce((a, l) => a + l.valor, 0));
+  const aReceber = r2(lanc.results.filter(l => l.status === 'pendente').reduce((a, l) => a + l.valor, 0));
+  return json({ cliente: c, veiculos: veic.results, ordens: ordens.results, lancamentos: lanc.results, orcamentos: orc.results,
+    totais: { visitas: ordens.results.length, pago, a_receber: aReceber, ticket_medio: ordens.results.length ? r2(pago / ordens.results.length) : 0 } });
+}
+
+async function comissoesPorCarro(env, colaboradorId, de, ate) {
+  const u = await env.DB.prepare('SELECT id, nome, salario, comissao_tipo, comissao_valor, excluido FROM usuarios WHERE id = ?').bind(colaboradorId).first();
+  if (!u) throw erro(404, 'Funcionário não encontrado.');
+  const r = await env.DB.prepare(`SELECT l.ordem_id, MIN(l.data) AS data, COALESCE(SUM(l.valor),0) AS recebido, v.modelo, v.placa, c.nome AS cliente
+    FROM lancamentos l LEFT JOIN ordens o ON o.id = l.ordem_id LEFT JOIN veiculos v ON v.id = o.veiculo_id LEFT JOIN clientes c ON c.id = o.cliente_id
+    WHERE l.colaborador_id = ? AND l.tipo = 'entrada' AND l.categoria = 'servico' AND l.status = 'pago' AND l.data BETWEEN ? AND ?
+    GROUP BY l.ordem_id ORDER BY data`).bind(colaboradorId, de, ate).all();
+  const fixo = u.comissao_tipo === 'fixo';
+  const carros = r.results.map(x => ({ ...x, recebido: r2(x.recebido),
+    comissao: r2(fixo ? (x.ordem_id ? u.comissao_valor : 0) : x.recebido * u.comissao_valor / 100) }));
+  const faturado = r2(carros.reduce((a, x) => a + x.recebido, 0));
+  // mesmo cálculo do Financeiro (equipeDoMes), para os dois baterem centavo a centavo
+  const comissao = r2(fixo ? carros.filter(x => x.ordem_id).length * u.comissao_valor : faturado * u.comissao_valor / 100);
+  return { u, carros, faturado, comissao };
+}
+
+async function relatorioFuncionarios(env, de, ate) {
+  const us = await env.DB.prepare('SELECT id FROM usuarios ORDER BY nome').all();
+  const pagos = await env.DB.prepare(`SELECT colaborador_id, categoria, COALESCE(SUM(valor),0) AS total FROM lancamentos
+    WHERE tipo = 'saida' AND categoria IN ('salario','comissao') AND status = 'pago' AND data BETWEEN ? AND ? GROUP BY colaborador_id, categoria`).bind(de, ate).all();
+  const lista = [];
+  for (const { id } of us.results) {
+    const c = await comissoesPorCarro(env, id, de, ate);
+    const pg = (cat) => r2((pagos.results.find(x => x.colaborador_id === id && x.categoria === cat) || {}).total || 0);
+    if (c.u.excluido && !c.carros.length && !pg('salario') && !pg('comissao')) continue;
+    lista.push({ id, nome: c.u.nome, excluido: !!c.u.excluido, carros: c.carros.length, faturado: c.faturado, comissao: c.comissao,
+      salario: c.u.salario, salario_pago: pg('salario'), comissao_paga: pg('comissao') });
+  }
+  return json({ de, ate, funcionarios: lista });
+}
+
+// Relação de pagamento (tipo holerite) do mês
+async function relacaoPagamento(env, id, mes) {
+  if (!/^\d{4}-\d{2}$/.test(mes)) throw erro(400, 'Mês inválido.');
+  const c = await comissoesPorCarro(env, id, mes + '-01', mes + '-31');
+  const pg = await env.DB.prepare(`SELECT id, categoria, valor, data, descricao, forma_pagamento, comprovante_key IS NOT NULL AS tem_comprovante FROM lancamentos
+    WHERE tipo = 'saida' AND categoria IN ('salario','comissao') AND colaborador_id = ? AND referencia = ? ORDER BY data, id`).bind(id, mes).all();
+  const pagoSal = r2(pg.results.filter(x => x.categoria === 'salario').reduce((a, x) => a + x.valor, 0));
+  const pagoCom = r2(pg.results.filter(x => x.categoria === 'comissao').reduce((a, x) => a + x.valor, 0));
+  const devido = r2(c.u.salario + c.comissao);
+  return json({
+    mes, funcionario: { id: c.u.id, nome: c.u.nome, salario: c.u.salario, comissao_tipo: c.u.comissao_tipo, comissao_valor: c.u.comissao_valor },
+    carros: c.carros, faturado: c.faturado, comissao: c.comissao, salario: c.u.salario, total_devido: devido,
+    pagamentos: pg.results, total_pago: r2(pagoSal + pagoCom), saldo: r2(devido - pagoSal - pagoCom)
+  });
+}
+
+// ---------------- Backup e LGPD ----------------
+async function backup(env) {
+  const tabelas = ['empresa', 'config', 'servicos', 'clientes', 'veiculos', 'ordens', 'avarias', 'fotos', 'fotos_entrega', 'orcamentos', 'orcamento_itens',
+    'produtos', 'movimentos_estoque', 'lancamentos'];
+  const out = { gerado_em: new Date().toISOString(), aviso: 'Backup dos dados. As fotos e comprovantes ficam no armazenamento de arquivos (R2); aqui vão os caminhos deles.' };
+  out.usuarios = (await env.DB.prepare('SELECT id, nome, usuario, papel, ativo, excluido, salario, comissao_tipo, comissao_valor, criado_em FROM usuarios').all()).results;
+  for (const t of tabelas) out[t] = (await env.DB.prepare(`SELECT * FROM ${t}`).all()).results;
+  return new Response(JSON.stringify(out, null, 1), { headers: { 'Content-Type': 'application/json; charset=utf-8',
+    'Content-Disposition': `attachment; filename="backup-${hojeSP().data}.json"` } });
+}
+
+async function dadosDoCliente(env, id) {
+  const c = await env.DB.prepare('SELECT * FROM clientes WHERE id = ?').bind(id).first();
+  if (!c) throw erro(404, 'Cliente não encontrado.');
+  const [v, o, a, q, l] = await env.DB.batch([
+    env.DB.prepare('SELECT * FROM veiculos WHERE cliente_id = ?').bind(id),
+    env.DB.prepare('SELECT id, status, km, objetos, observacoes, entrada_em, saida_em, checklist, checklist_obs, entrega_confirmada_em FROM ordens WHERE cliente_id = ?').bind(id),
+    env.DB.prepare('SELECT a.* FROM avarias a JOIN ordens o ON o.id = a.ordem_id WHERE o.cliente_id = ?').bind(id),
+    env.DB.prepare('SELECT * FROM orcamentos WHERE cliente_id = ?').bind(id),
+    env.DB.prepare("SELECT l.id, l.valor, l.data, l.status, l.forma_pagamento, l.descricao FROM lancamentos l JOIN ordens o ON o.id = l.ordem_id WHERE o.cliente_id = ? AND l.tipo = 'entrada'").bind(id)
+  ]);
+  const dados = { exportado_em: new Date().toISOString(), cliente: c, veiculos: v.results, atendimentos: o.results, avarias: a.results, orcamentos: q.results, pagamentos: l.results };
+  return new Response(JSON.stringify(dados, null, 1), { headers: { 'Content-Type': 'application/json; charset=utf-8',
+    'Content-Disposition': `attachment; filename="dados-cliente-${id}.json"` } });
+}
+
+// Anonimizar: apaga os dados pessoais e as fotos, mas mantém os valores do financeiro (obrigação contábil)
+async function anonimizarCliente(env, id) {
+  const c = await env.DB.prepare('SELECT nome FROM clientes WHERE id = ?').bind(id).first();
+  if (!c) throw erro(404, 'Cliente não encontrado.');
+  const novo = `Cliente anonimizado #${id}`;
+  const placas = (await env.DB.prepare("SELECT DISTINCT placa FROM veiculos WHERE cliente_id = ? AND placa IS NOT NULL AND placa <> ''").bind(id).all()).results.map(v => v.placa);
+  const fotos = await env.DB.prepare(`SELECT f.arquivo_key FROM fotos f JOIN avarias a ON a.id = f.avaria_id JOIN ordens o ON o.id = a.ordem_id WHERE o.cliente_id = ?
+    UNION ALL SELECT fe.arquivo_key FROM fotos_entrega fe JOIN ordens o ON o.id = fe.ordem_id WHERE o.cliente_id = ?`).bind(id, id).all();
+  if (env.ARQUIVOS) for (const f of fotos.results) await env.ARQUIVOS.delete(f.arquivo_key);
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM fotos WHERE avaria_id IN (SELECT a.id FROM avarias a JOIN ordens o ON o.id = a.ordem_id WHERE o.cliente_id = ?)').bind(id),
+    env.DB.prepare('DELETE FROM fotos_entrega WHERE ordem_id IN (SELECT id FROM ordens WHERE cliente_id = ?)').bind(id),
+    env.DB.prepare('UPDATE clientes SET nome = ?, telefone = NULL, email = NULL, observacoes = NULL WHERE id = ?').bind(novo, id),
+    env.DB.prepare('UPDATE veiculos SET placa = NULL, cor = NULL WHERE cliente_id = ?').bind(id),
+    env.DB.prepare('UPDATE ordens SET objetos = NULL, observacoes = NULL, checklist_obs = NULL, entrega_token = NULL WHERE cliente_id = ?').bind(id),
+    env.DB.prepare('UPDATE orcamentos SET token = ? || id WHERE cliente_id = ?').bind('anonimizado-', id),
+    env.DB.prepare(`UPDATE lancamentos SET descricao = REPLACE(descricao, ?, ?) WHERE ordem_id IN (SELECT id FROM ordens WHERE cliente_id = ?)`).bind(c.nome, novo, id),
+    ...placas.map(pl => env.DB.prepare(`UPDATE lancamentos SET descricao = REPLACE(descricao, ?, 'placa removida') WHERE ordem_id IN (SELECT id FROM ordens WHERE cliente_id = ?)`).bind(pl, id))
+  ]);
+  return json({ ok: true, nome: novo });
 }
 
 // ---------------- Senhas e tokens ----------------

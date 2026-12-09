@@ -44,6 +44,7 @@
           <label>Horário de funcionamento<input name="horario" maxlength="120" placeholder="Seg–Sex 8h–18h · Sáb 8h–12h"></label>
           <label>Chave PIX<input name="chave_pix" maxlength="120"></label>
           <label class="inteiro">Texto do rodapé do orçamento<textarea name="rodape_orcamento" rows="2" maxlength="300" placeholder="Valores sujeitos a avaliação presencial. Validade de 7 dias."></textarea></label>
+          <label>E-mail para assuntos de privacidade (LGPD)<input name="email_privacidade" type="email" maxlength="120" placeholder="privacidade@suaempresa.com.br"><span class="dica">Aparece na Política de Privacidade como canal do titular dos dados.</span></label>
           <label>Cor principal
             <span class="acoes"><input type="color" name="cor_principal" style="width:64px;height:44px;padding:4px"><span class="dica">Usada nos botões e no menu</span></span>
           </label>
@@ -51,6 +52,17 @@
         <div id="msg-empresa" class="msg" style="margin-top:14px"></div>
         <div class="acoes" style="margin-top:16px"><button class="botao" type="submit">Salvar</button></div>
       </form>
+
+      <section class="card">
+        <h2>Privacidade (LGPD) e backup</h2>
+        <p class="dica" style="font-size:14px;margin:-6px 0 14px">Os dados ficam salvos na nuvem (Cloudflare). Mesmo assim, baixe um backup de vez em quando e guarde fora do sistema.</p>
+        <div class="acoes">
+          <button class="botao sec" type="button" id="backup">Baixar backup completo (JSON)</button>
+          <a class="botao sec" style="text-decoration:none" href="politica.html" target="_blank">Ver Política de Privacidade</a>
+        </div>
+        <p class="dica" style="margin:12px 0 0">Pedido de cliente para ver ou apagar os dados dele: abra o cliente em <a href="clientes.html">Clientes e veículos</a> e use os botões de LGPD.</p>
+        <div id="msg-backup" class="msg" style="margin-top:12px"></div>
+      </section>
     </main>
   </div>
 
@@ -102,6 +114,13 @@
       if (!(await confirmar('Remover a logo?'))) return;
       try { preencher(await API.req('/api/empresa/logo', { metodo: 'DELETE' })); }
       catch (e) { mostrarMsg(msgLogo, e.message); }
+    });
+
+    document.getElementById('backup').addEventListener('click', async (ev) => {
+      const msgB = document.getElementById('msg-backup'); ev.target.disabled = true;
+      try { await baixarProtegido('/api/backup', `backup-${hojeISO()}.json`); mostrarMsg(msgB, 'Backup baixado. Guarde num lugar seguro: ele tem dados pessoais dos clientes.', 'ok'); }
+      catch (e) { mostrarMsg(msgB, e.message); }
+      ev.target.disabled = false;
     });
 
     (async () => {

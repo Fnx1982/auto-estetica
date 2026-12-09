@@ -143,3 +143,35 @@ td { padding: 12px 6px; border-top: 1px solid #EEF0F3; vertical-align: middle; }
 .botao:focus-visible { outline: 3px solid var(--cor); outline-offset: 2px; }
 .botao.perigo:focus-visible { outline-color: #FCA5A5; }
 @media (max-width: 480px) { .janela-acoes .botao { flex: 1; } }
+
+/* ---------- Etapa 5: checklist, relatórios, crédito ---------- */
+.credito { font-size: 12px; color: #8A92A3; text-align: center; padding: 8px 0; }
+.credito a { color: inherit; }
+.menu-rodape .credito { text-align: left; padding: 4px 0 0; border-top: 1px solid #2D323C; }
+.menu-rodape .credito a { color: #C9CED8; }
+.check-item { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0; border-bottom: 1px solid var(--borda); flex-wrap: wrap; }
+.check-item:last-child { border-bottom: 0; }
+.check-item .nome { flex: 1 1 220px; min-width: 0; font-weight: 600; }
+.check-item .obs { flex: 1 1 100%; }
+.tri { display: inline-flex; border: 1px solid var(--borda); border-radius: 10px; overflow: hidden; flex: none; }
+.tri button { border: 0; background: #fff; padding: 8px 12px; font: 600 13px Inter, sans-serif; cursor: pointer; color: #5B6270; min-height: 36px; }
+.tri button + button { border-left: 1px solid var(--borda); }
+.tri button.ok.on { background: #DCFCE7; color: #166534; }
+.tri button.nok.on { background: #FEE2E2; color: #991B1B; }
+.sinal { display: inline-flex; width: 26px; height: 26px; border-radius: 50%; align-items: center; justify-content: center; font-weight: 700; flex: none; }
+.sinal.ok { background: #DCFCE7; color: #166534; }
+.sinal.nok { background: #FEE2E2; color: #991B1B; }
+.sinal.nd { background: #F3F4F6; color: #6B7280; }
+.tabela-rel { width: 100%; border-collapse: collapse; font-size: 14px; }
+.tabela-rel th, .tabela-rel td { padding: 8px 10px; border-bottom: 1px solid var(--borda); text-align: left; vertical-align: top; }
+.tabela-rel th { font-size: 12px; text-transform: uppercase; color: #5B6270; font-weight: 600; }
+.tabela-rel td.num, .tabela-rel th.num { text-align: right; white-space: nowrap; }
+.tabela-rel tfoot td { font-weight: 700; border-top: 2px solid var(--borda); }
+.so-impressao { display: none; }
+@media print {
+  .menu, .topo-mobile, .nao-imprimir, .botao { display: none !important; }
+  .so-impressao { display: block; }
+  body { background: #fff; }
+  .conteudo { padding: 0 !important; margin: 0 !important; }
+  .card { box-shadow: none !important; border: 1px solid #ddd; break-inside: avoid; }
+}

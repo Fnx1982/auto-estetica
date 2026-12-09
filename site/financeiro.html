@@ -120,7 +120,10 @@
         el('td', {}, dataBR(l.data)),
         el('td', {}, l.ordem_id ? el('a', { href: 'ordem.html?id=' + l.ordem_id }, l.descricao) : l.descricao,
           l.forma_pagamento ? el('small', { class: 'dica', style: 'display:block' }, ({ pix: 'PIX', dinheiro: 'Dinheiro', debito: 'Débito', credito: 'Crédito' })[l.forma_pagamento] + (l.parcela ? ' · ' + l.parcela : '')) : null,
-          l.tem_comprovante ? el('button', { class: 'botao sec peq', type: 'button', style: 'margin-top:4px;min-height:30px;padding:4px 10px', onclick: () => abrirArquivoProtegido(`/api/lancamentos/${l.id}/comprovante`).catch(e => mostrarMsg(msg, e.message)) }, 'Ver comprovante') : null),
+          el('div', { class: 'acoes', style: 'gap:6px;margin-top:4px' },
+            l.tem_comprovante ? el('button', { class: 'botao sec peq', type: 'button', style: 'min-height:30px;padding:4px 10px', onclick: () => abrirArquivoProtegido(`/api/lancamentos/${l.id}/comprovante`).catch(e => mostrarMsg(msg, e.message)) }, 'Ver comprovante') : null,
+            el('label', { class: 'botao sec peq', style: 'flex-direction:row;cursor:pointer;min-height:30px;padding:4px 10px' }, l.tem_comprovante ? 'Trocar' : 'Anexar comprovante',
+              el('input', { type: 'file', accept: 'image/*,application/pdf', style: 'display:none', onchange: (ev) => anexarComprovante(l, ev) })))),
         el('td', {}, el('span', { class: 'st ' + (l.tipo === 'entrada' ? 'pronto' : l.categoria === 'quebra' ? 'alerta' : 'fila') }, dados.categorias[l.tipo][l.categoria] || l.categoria)),
         el('td', { style: `text-align:right;font-weight:700;white-space:nowrap;color:${l.tipo === 'entrada' ? '#15803D' : '#B91C1C'}` }, (l.tipo === 'entrada' ? '+ ' : '− ') + moeda(l.valor)),
         el('td', { style: 'text-align:right;width:44px' }, el('button', { class: 'botao sec peq', type: 'button', title: 'Excluir lançamento', 'aria-label': 'Excluir lançamento ' + l.descricao, style: 'min-width:36px;padding:6px 10px', onclick: () => excluir(l) }, '×'))))
@@ -159,6 +162,14 @@
       limparMsg(msg);
       try { dados = await API.req('/api/financeiro?mes=' + inputMes.value); desenhar(); }
       catch (e) { mostrarMsg(msg, e.message); }
+    }
+
+    async function anexarComprovante(l, ev) {
+      const f = ev.target.files[0]; ev.target.value = ''; if (!f) return;
+      try {
+        await API.req(`/api/lancamentos/${l.id}/comprovante`, { metodo: 'POST', arquivo: f.type.startsWith('image/') ? await comprimirImagem(f) : f });
+        await carregar(); mostrarMsg(msg, 'Comprovante salvo.', 'ok');
+      } catch (e) { mostrarMsg(msg, e.message); }
     }
 
     async function pagar(u, tipo, valor) {

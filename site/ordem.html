@@ -23,6 +23,11 @@
             <div class="chips" id="status"></div>
             <div id="aviso-pronto" style="margin-top:14px"></div>
           </section>
+          <section class="card" id="entrega">
+            <div class="acoes" style="justify-content:space-between"><h2 style="margin:0">Checklist de entrega</h2><span id="check-status"></span></div>
+            <p class="dica" style="margin:6px 0 10px">Confira cada item antes de entregar. Depois de salvar, envie o relatório para o cliente conferir e confirmar o recebimento.</p>
+            <div id="checklist"></div>
+          </section>
           <section class="card" id="receber">
             <h2>Pagamento</h2>
             <div id="pagamento"></div>
@@ -104,6 +109,7 @@
         el('a', { class: 'botao sec', style: 'text-decoration:none', href: 'patio.html' }, 'Voltar ao pátio'),
         usuario.papel === 'admin' ? el('button', { class: 'botao sec', type: 'button', onclick: excluirOrdem }, 'Excluir entrada') : null);
       desenharPagamento();
+      desenharChecklist();
 
       document.getElementById('status').replaceChildren(...STATUS.map(([v, t]) =>
         el('button', { type: 'button', class: 'chip' + (o.status === v ? ' on' : ''), onclick: () => mudarStatus(v) }, t)));
@@ -268,6 +274,89 @@
       if (location.hash === '#receber') { document.getElementById('receber').scrollIntoView({ behavior: 'smooth' }); history.replaceState(null, '', location.pathname + location.search); }
     }
 
+    // ---------------- Checklist de entrega ----------------
+    let checkItens = null, checkObs = null, checkDaOrdem = null;
+    const fotoEntregaCache = {};
+    function desenharChecklist() {
+      const o = ordem, box = document.getElementById('checklist');
+      const chave = (o.checklist_em || 'novo') + JSON.stringify(o.checklist);
+      if (checkDaOrdem !== chave) { // checklist mudou no servidor: recomeça a edição (senão mantém o que está sendo marcado)
+        checkItens = o.checklist.map(i => ({ ...i })); checkObs = o.checklist_obs || ''; checkDaOrdem = chave;
+      }
+      const msg = el('div', { class: 'msg' });
+      const st = document.getElementById('check-status');
+      st.replaceChildren(o.entrega_confirmada_em ? el('span', { class: 'st pronto' }, 'Cliente confirmou ' + dataHora(o.entrega_confirmada_em))
+        : o.checklist_salvo ? el('span', { class: 'st enviado' }, 'Conferido ' + dataHora(o.checklist_em)) : el('span', { class: 'st fila' }, 'Não conferido'));
+
+      const itens = checkItens.map((it, i) => el('div', { class: 'check-item' },
+        el('div', { class: 'nome' }, it.item),
+        el('div', { class: 'tri', role: 'group', 'aria-label': 'Situação de ' + it.item },
+          el('button', { type: 'button', class: 'ok' + (it.ok === true ? ' on' : ''), 'aria-pressed': String(it.ok === true), onclick: () => { it.ok = it.ok === true ? null : true; desenharChecklist(); } }, '✓ OK'),
+          el('button', { type: 'button', class: 'nok' + (it.ok === false ? ' on' : ''), 'aria-pressed': String(it.ok === false), onclick: () => { it.ok = it.ok === false ? null : false; desenharChecklist(); } }, '✗ Não'),
+          el('button', { type: 'button', title: 'Tirar item', 'aria-label': 'Tirar o item ' + it.item, onclick: () => { checkItens.splice(i, 1); desenharChecklist(); } }, '×')),
+        (it.ok === false || it.obs) ? el('input', { class: 'obs', maxlength: 200, value: it.obs || '', placeholder: it.ok === false ? 'O que ficou pendente? (o cliente vê isso)' : 'Observação', oninput: (e) => { it.obs = e.target.value; } }) : null));
+
+      const novo = el('input', { maxlength: 120, placeholder: 'Adicionar item (ex.: Polimento do capô)' });
+      const add = () => { const v = novo.value.trim(); if (!v) return; checkItens.push({ item: v, ok: true, obs: '' }); desenharChecklist(); };
+      novo.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+      const obs = el('input', { maxlength: 500, value: checkObs, placeholder: 'Recado geral para o cliente (opcional)', oninput: (e) => { checkObs = e.target.value; } });
+
+      const pend = checkItens.filter(i => i.ok === null).length, nok = checkItens.filter(i => i.ok === false).length;
+      const salvar = el('button', { class: 'botao', type: 'button', onclick: async () => {
+        limparMsg(msg);
+        if (pend && !(await confirmar(`${pend} item(ns) ainda sem marcação vão aparecer como "não conferido" para o cliente. Salvar assim?`, { titulo: 'Itens sem marcação', botao: 'Salvar assim' }))) return;
+        try { ordem = await API.req(`/api/ordens/${id}/checklist`, { metodo: 'PUT', corpo: { itens: checkItens, obs: checkObs } }); desenhar(); mostrarMsg(document.querySelector('#checklist .msg'), 'Checklist salvo. Agora envie para o cliente.', 'ok'); }
+        catch (e) { mostrarMsg(msg, e.message); }
+      } }, o.checklist_salvo ? 'Salvar alterações' : 'Salvar checklist');
+
+      // fotos do carro pronto
+      const fotos = el('div', { class: 'fotos' }, o.fotos_entrega.map(fid => {
+        const img = el('img', { alt: 'Foto da entrega' });
+        (fotoEntregaCache[fid] ||= imagemProtegida('/api/fotos-entrega/' + fid)).then(u => { img.src = u; img.onclick = () => ampliarFoto(u); }).catch(() => {});
+        return el('div', { class: 'foto' }, img, el('button', { type: 'button', 'aria-label': 'Apagar foto', onclick: async () => {
+          if (!(await confirmar('Apagar esta foto da entrega?'))) return;
+          try { await API.req('/api/fotos-entrega/' + fid, { metodo: 'DELETE' }); await recarregar(); } catch (e) { mostrarMsg(msg, e.message); }
+        } }, '×'));
+      }));
+      const prog = el('span', { class: 'dica' });
+      const inputFotos = el('input', { type: 'file', accept: 'image/*', capture: 'environment', multiple: true, style: 'display:none', onchange: async (ev) => {
+        const arq = [...ev.target.files]; ev.target.value = ''; let n = 0; const falhas = [];
+        for (const f of arq) {
+          prog.textContent = `Enviando foto ${++n} de ${arq.length}...`;
+          try { await API.req(`/api/ordens/${id}/fotos-entrega`, { metodo: 'POST', arquivo: await comprimirImagem(f) }); } catch (e) { falhas.push(e.message); }
+        }
+        prog.textContent = ''; await recarregar();
+        if (falhas.length) mostrarMsg(document.querySelector('#checklist .msg'), `${falhas.length} foto(s) não enviada(s): ${falhas[0]}`);
+      } });
+
+      // envio para o cliente
+      let envio = null;
+      if (o.checklist_salvo && o.entrega_token) {
+        const link = new URL('entrega.html?t=' + o.entrega_token, location.href).href;
+        const ok = checkItens.filter(i => i.ok === true).length;
+        const texto = `Olá, ${o.cliente_nome.split(' ')[0]}! Aqui é da ${empresa.nome_fantasia}. Seu ${o.modelo || 'veículo'}${o.placa ? ' (' + o.placa + ')' : ''} foi conferido: ${ok} de ${o.checklist.length} itens OK` +
+          (nok ? `, ${nok} com observação` : '') + `.\nVeja o checklist e as fotos e confirme o recebimento:\n${link}`;
+        envio = el('div', { class: 'acoes', style: 'margin-top:12px' },
+          o.cliente_telefone ? el('a', { class: 'botao whats', href: linkWhats(o.cliente_telefone, texto), target: '_blank', rel: 'noopener' }, 'Enviar checklist pelo WhatsApp') : el('span', { class: 'dica' }, 'Cliente sem telefone: copie o link.'),
+          el('button', { class: 'botao sec', type: 'button', onclick: async () => {
+            try { await navigator.clipboard.writeText(link); mostrarMsg(msg, 'Link copiado.', 'ok'); } catch { avisar('Link do relatório de entrega', link); }
+          } }, 'Copiar link'),
+          el('a', { class: 'botao sec', style: 'text-decoration:none', href: link, target: '_blank', rel: 'noopener' }, 'Ver como o cliente vê'));
+      }
+
+      box.replaceChildren(...[
+        ...itens,
+        el('div', { class: 'acoes', style: 'margin-top:10px;flex-wrap:nowrap' }, novo, el('button', { class: 'botao sec', type: 'button', onclick: add }, 'Adicionar')),
+        el('label', { style: 'margin-top:10px' }, 'Recado para o cliente', obs),
+        el('div', { style: 'margin-top:12px;display:flex;flex-direction:column;gap:8px' },
+          el('b', {}, 'Fotos do carro pronto'), o.fotos_entrega.length ? fotos : el('span', { class: 'dica' }, 'Nenhuma foto ainda. Fotos do carro pronto protegem você em caso de reclamação.'),
+          el('div', { class: 'acoes' }, el('label', { class: 'botao sec peq', style: 'flex-direction:row;cursor:pointer' }, '+ Fotos da entrega', inputFotos), prog)),
+        msg,
+        el('div', { class: 'acoes', style: 'margin-top:12px' }, salvar,
+          nok ? el('span', { class: 'dica', style: 'color:#9A3412' }, `${nok} item(ns) marcados como "Não": o cliente verá a observação.`) : null),
+        envio].filter(Boolean));
+    }
+
     async function excluirOrdem() {
       if (!(await confirmar('Excluir esta entrada, as avarias e as fotos? Não dá para desfazer.'))) return;
       try { await API.req('/api/ordens/' + id, { metodo: 'DELETE' }); location.href = 'patio.html'; }
@@ -276,6 +365,7 @@
 
     async function mudarStatus(s) {
       if (s === 'cancelado' && !(await confirmar('Cancelar esta entrada?'))) return;
+      if (s === 'entregue' && !ordem.checklist_salvo && !(await confirmar('O checklist de entrega ainda não foi salvo. Marcar como entregue mesmo assim?', { titulo: 'Entregar sem checklist', botao: 'Entregar assim' }))) return;
       try { ordem = await API.req('/api/ordens/' + id, { metodo: 'PUT', corpo: { status: s } }); desenhar(); }
       catch (e) { mostrarMsg(document.getElementById('msg'), e.message); }
     }

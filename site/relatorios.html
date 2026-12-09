@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Relatórios</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap">
+  <link rel="stylesheet" href="css/estilo.css">
+</head>
+<body>
+  <div class="app">
+    <main class="conteudo">
+      <div class="cabecalho acoes" style="justify-content:space-between">
+        <div><h1>Relatórios</h1><p id="sub">Empresa, clientes e funcionários. Imprima ou salve em PDF, ou baixe a planilha.</p></div>
+        <div class="acoes nao-imprimir">
+          <button class="botao sec" type="button" id="csv">Baixar planilha (CSV)</button>
+          <button class="botao" type="button" onclick="window.print()">Imprimir / PDF</button>
+        </div>
+      </div>
+      <div class="so-impressao" id="cab-impressao"></div>
+      <div id="msg" class="msg"></div>
+
+      <section class="card nao-imprimir" style="display:flex;flex-direction:column;gap:12px">
+        <div class="chips" id="abas"></div>
+        <div class="acoes" id="filtros"></div>
+      </section>
+
+      <div id="conteudo" style="display:flex;flex-direction:column;gap:20px"></div>
+    </main>
+  </div>
+
+  <script src="js/config.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/layout.js"></script>
+  <script>
+    const msg = document.getElementById('msg');
+    const conteudo = document.getElementById('conteudo');
+    const FORMAS = { pix: 'PIX', dinheiro: 'Dinheiro', debito: 'Débito', credito: 'Crédito', outros: 'Não informado' };
+    const ST = { fila: 'Na fila', execucao: 'Em execução', pronto: 'Pronto', entregue: 'Entregue', cancelado: 'Cancelado' };
+    let empresa = null, aba = param('aba') || 'empresa', csvAtual = null;
+    const hoje = hojeISO();
+    let de = param('de') || hoje.slice(0, 8) + '01', ate = param('ate') || hoje, mes = param('mes') || hoje.slice(0, 7);
+    const pct = (a, b) => b ? (a / b * 100).toFixed(1).replace('.', ',') + '%' : '—';
+
+    const numero = (rotulo, valor, cor, sub) => el('div', { class: 'card' },
+      el('div', { class: 'dica', style: 'font-size:13px' }, rotulo),
+      el('div', { class: 'titulo', style: `font-size:26px;font-weight:700;margin-top:6px;color:${cor || 'inherit'}` }, valor),
+      sub ? el('div', { class: 'dica' }, sub) : null);
+    const grade = (...filhos) => el('div', { class: 'grade', style: 'grid-template-columns:repeat(auto-fit,minmax(190px,1fr))' }, ...filhos);
+    // tabela: colunas [{t:'Título', num:true}], linhas [[...]], rodapé opcional
+    function tabela(colunas, linhas, rodape, vazio = 'Nada no período.') {
+      return el('div', { class: 'tabela' }, el('table', { class: 'tabela-rel' },
+        el('thead', {}, el('tr', {}, colunas.map(c => el('th', { class: c.num ? 'num' : null }, c.t)))),
+        el('tbody', {}, linhas.length ? linhas.map(l => el('tr', {}, l.map((v, i) => el('td', { class: colunas[i].num ? 'num' : null }, v ?? '—'))))
+          : [el('tr', {}, el('td', { colspan: colunas.length, class: 'vazio' }, vazio))]),
+        rodape ? el('tfoot', {}, el('tr', {}, rodape.map((v, i) => el('td', { class: colunas[i].num ? 'num' : null }, v ?? '')))) : null));
+    }
+    const secao = (titulo, ...filhos) => el('section', { class: 'card' }, el('h2', {}, titulo), ...filhos);
+    const periodoTxt = () => `${dataBR(de)} a ${dataBR(ate)}`;
+
+    function atualizarUrl(extra = {}) {
+      const q = new URLSearchParams({ aba, de, ate, mes, ...extra });
+      history.replaceState(null, '', 'relatorios.html?' + q);
+    }
+
+    // ---------- filtros ----------
+    function desenharFiltros() {
+      document.getElementById('abas').replaceChildren(...[['empresa', 'Empresa'], ['clientes', 'Clientes'], ['funcionarios', 'Funcionários']].map(([v, t]) =>
+        el('button', { type: 'button', class: 'chip' + (aba === v ? ' on' : ''), onclick: () => { aba = v; carregar(); } }, t)));
+      const iDe = el('input', { type: 'date', value: de, style: 'width:160px', 'aria-label': 'De' });
+      const iAte = el('input', { type: 'date', value: ate, style: 'width:160px', 'aria-label': 'Até' });
+      const aplicar = () => { de = iDe.value || de; ate = iAte.value || ate; if (de > ate) [de, ate] = [ate, de]; carregar(); };
+      const atalho = (t, d1, d2) => el('button', { type: 'button', class: 'chip', style: 'padding:6px 12px;min-height:32px', onclick: () => { de = d1; ate = d2; carregar(); } }, t);
+      const [a, m] = hoje.split('-').map(Number);
+      const ultimoDia = (y, mm) => new Date(y, mm, 0).getDate();
+      const pa = m === 1 ? [a - 1, 12] : [a, m - 1];
+      const mesAnt = `${pa[0]}-${String(pa[1]).padStart(2, '0')}`;
+      document.getElementById('filtros').replaceChildren(
+        el('label', { style: 'flex-direction:row;align-items:center;gap:8px' }, 'De', iDe),
+        el('label', { style: 'flex-direction:row;align-items:center;gap:8px' }, 'até', iAte),
+        el('button', { class: 'botao sec peq', type: 'button', onclick: aplicar }, 'Aplicar'),
+        atalho('Este mês', hoje.slice(0, 8) + '01', hoje),
+        atalho('Mês passado', mesAnt + '-01', `${mesAnt}-${ultimoDia(pa[0], pa[1])}`),
+        atalho('Últimos 90 dias', somarDias(hoje, -89), hoje),
+        atalho('Este ano', a + '-01-01', hoje));
+    }
+    function somarDias(d, n) { const x = new Date(d + 'T12:00:00'); x.setDate(x.getDate() + n); return x.toLocaleDateString('en-CA'); }
+    function cabecalhoImpressao(titulo) {
+      document.getElementById('cab-impressao').replaceChildren(
+        el('h1', { style: 'margin:0' }, empresa.nome_fantasia), el('p', { style: 'margin:4px 0 0' }, titulo),
+        el('p', { class: 'dica', style: 'margin:2px 0 12px' }, 'Gerado em ' + new Date().toLocaleString('pt-BR')));
+    }
+
+    // ---------- Empresa ----------
+    async function relEmpresa() {
+      const r = await API.req(`/api/relatorios/empresa?de=${de}&ate=${ate}`);
+      cabecalhoImpressao('Relatório da empresa · ' + periodoTxt());
+      const lucro = r.resultado >= 0;
+      const entradas = r.por_categoria.filter(c => c.tipo === 'entrada'), saidas = r.por_categoria.filter(c => c.tipo === 'saida');
+      const totalEnt = r.entradas || 0;
+      conteudo.replaceChildren(
+        grade(numero('Entradas recebidas', moeda(r.entradas), '#15803D'),
+          numero('Saídas pagas', moeda(r.saidas), '#B91C1C'),
+          numero(lucro ? 'Lucro' : 'Prejuízo', moeda(Math.abs(r.resultado)), lucro ? '#15803D' : '#B91C1C', 'margem ' + pct(r.resultado, r.entradas)),
+          numero('Carros pagos', String(r.carros_pagos), null, 'ticket médio ' + moeda(r.ticket_medio)),
+          numero('A receber (todas)', moeda(r.a_receber.total), '#075985', r.a_receber.vencido ? `${moeda(r.a_receber.vencido)} vencido` : `${r.a_receber.parcelas} parcela(s)`)),
+        el('div', { class: 'linha' },
+          el('div', { class: 'col', style: 'flex:1 1 360px' },
+            secao('Entradas por categoria', tabela([{ t: 'Categoria' }, { t: 'Lançamentos', num: true }, { t: 'Valor', num: true }, { t: '%', num: true }],
+              entradas.map(c => [c.nome, c.n, moeda(c.total), pct(c.total, totalEnt)]), ['Total', '', moeda(r.entradas), ''])),
+            secao('Recebido por forma de pagamento', tabela([{ t: 'Forma' }, { t: 'Valor', num: true }, { t: '%', num: true }],
+              r.por_forma.map(f => [FORMAS[f.forma] || f.forma, moeda(f.total), pct(f.total, totalEnt)])))),
+          el('div', { class: 'col', style: 'flex:1 1 360px' },
+            secao('Saídas por categoria', tabela([{ t: 'Categoria' }, { t: 'Lançamentos', num: true }, { t: 'Valor', num: true }, { t: '% das entradas', num: true }],
+              saidas.map(c => [c.nome, c.n, moeda(c.total), pct(c.total, totalEnt)]), ['Total', '', moeda(r.saidas), pct(r.saidas, totalEnt)])),
+            secao('Veículos que entraram no período', tabela([{ t: 'Situação' }, { t: 'Quantidade', num: true }],
+              r.entradas_veiculos.map(x => [ST[x.status] || x.status, x.n]), ['Total', r.entradas_veiculos.reduce((a, x) => a + x.n, 0)])))),
+        secao('Serviços mais vendidos (orçamentos aprovados)', tabela([{ t: 'Serviço' }, { t: 'Vezes', num: true }, { t: 'Valor', num: true }],
+          r.servicos.map(s => [s.nome, s.n, moeda(s.total)]))),
+        el('p', { class: 'dica' }, 'Entradas e saídas contam pela data em que o dinheiro entrou ou saiu (regime de caixa). Parcelas ainda não pagas aparecem só em "A receber".'));
+      csvAtual = () => baixarCSV(`relatorio-empresa-${de}-a-${ate}.csv`, [
+        ['Relatório da empresa', periodoTxt()], [],
+        ['Tipo', 'Categoria', 'Lançamentos', 'Valor'],
+        ...r.por_categoria.map(c => [c.tipo === 'entrada' ? 'Entrada' : 'Saída', c.nome, c.n, c.total]),
+        [], ['Entradas', r.entradas], ['Saídas', r.saidas], ['Resultado', r.resultado], ['Carros pagos', r.carros_pagos], ['Ticket médio', r.ticket_medio],
+        ['A receber', r.a_receber.total], ['A receber vencido', r.a_receber.vencido], [],
+        ['Forma de pagamento', 'Valor'], ...r.por_forma.map(f => [FORMAS[f.forma] || f.forma, f.total]), [],
+        ['Serviço', 'Vezes', 'Valor'], ...r.servicos.map(s => [s.nome, s.n, s.total])]);
+    }
+
+    // ---------- Clientes ----------
+    async function relClientes() {
+      const cid = param('cliente');
+      if (cid) return relCliente(cid);
+      const r = await API.req(`/api/relatorios/clientes?de=${de}&ate=${ate}`);
+      cabecalhoImpressao('Relatório de clientes · ' + periodoTxt());
+      const tot = r.clientes.reduce((a, c) => ({ v: a.v + c.visitas, p: a.p + c.pago, r: a.r + c.a_receber }), { v: 0, p: 0, r: 0 });
+      conteudo.replaceChildren(
+        grade(numero('Clientes atendidos', String(r.clientes.filter(c => c.visitas || c.pago).length)),
+          numero('Visitas no período', String(tot.v)),
+          numero('Pago pelos clientes', moeda(tot.p), '#15803D'),
+          numero('A receber dos clientes', moeda(tot.r), '#075985', 'todas as parcelas em aberto')),
+        secao('Clientes no período', tabela([{ t: 'Cliente' }, { t: 'Telefone' }, { t: 'Visitas', num: true }, { t: 'Pago no período', num: true }, { t: 'A receber', num: true }, { t: 'Última visita' }],
+          r.clientes.map(c => [el('a', { href: '#', onclick: (e) => { e.preventDefault(); abrirCliente(c.id); } }, c.nome), c.telefone, c.visitas, moeda(c.pago), c.a_receber ? moeda(c.a_receber) : '—', dataBR(c.ultima_visita)]),
+          ['Total', '', tot.v, moeda(tot.p), moeda(tot.r), ''])));
+      csvAtual = () => baixarCSV(`relatorio-clientes-${de}-a-${ate}.csv`, [['Cliente', 'Telefone', 'Visitas', 'Pago no período', 'A receber', 'Última visita'],
+        ...r.clientes.map(c => [c.nome, c.telefone, c.visitas, c.pago, c.a_receber, dataBR(c.ultima_visita)])]);
+    }
+    function abrirCliente(id) { atualizarUrl({ cliente: id }); carregar(); }
+
+    async function relCliente(id) {
+      const r = await API.req('/api/relatorios/clientes/' + id);
+      const c = r.cliente;
+      cabecalhoImpressao('Histórico do cliente · ' + c.nome);
+      conteudo.replaceChildren(
+        el('div', { class: 'acoes nao-imprimir' }, el('button', { class: 'botao sec peq', type: 'button', onclick: () => { atualizarUrl(); carregar(); } }, '◀ Voltar para clientes'),
+          el('a', { class: 'botao sec peq', style: 'text-decoration:none', href: 'clientes.html?id=' + c.id }, 'Abrir cadastro')),
+        el('section', { class: 'card' }, el('h2', { style: 'margin:0' }, c.nome), el('p', { class: 'dica', style: 'margin:4px 0 0' }, [c.telefone, c.email, 'cliente desde ' + dataBR(c.criado_em)].filter(Boolean).join(' · '))),
+        grade(numero('Visitas', String(r.totais.visitas)), numero('Total pago', moeda(r.totais.pago), '#15803D'),
+          numero('A receber', moeda(r.totais.a_receber), '#075985'), numero('Ticket médio', moeda(r.totais.ticket_medio))),
+        secao('Veículos', tabela([{ t: 'Veículo' }, { t: 'Placa' }, { t: 'Cor' }], r.veiculos.map(v => [[v.marca, v.modelo, v.ano].filter(Boolean).join(' '), v.placa, v.cor]), null, 'Nenhum veículo.')),
+        secao('Atendimentos', tabela([{ t: 'Nº' }, { t: 'Entrada' }, { t: 'Veículo' }, { t: 'Situação' }, { t: 'Valor', num: true }],
+          r.ordens.map(o => [el('a', { href: 'ordem.html?id=' + o.id }, '#' + o.id), dataBR(o.entrada_em), [o.modelo, o.placa].filter(Boolean).join(' · '), ST[o.status],
+            (o.valor_combinado ?? o.orcado) != null ? moeda(o.valor_combinado ?? o.orcado) : '—']), null, 'Nenhum atendimento.')),
+        secao('Pagamentos', tabela([{ t: 'Data' }, { t: 'Descrição' }, { t: 'Forma' }, { t: 'Situação' }, { t: 'Valor', num: true }],
+          r.lancamentos.map(l => [dataBR(l.data), l.descricao, FORMAS[l.forma_pagamento] || '—', l.status === 'pago' ? 'Pago' : (l.data < hoje ? 'Vencido' : 'A receber'), moeda(l.valor)]),
+          ['', '', '', 'Pago', moeda(r.totais.pago)], 'Nenhum pagamento.')));
+      csvAtual = () => baixarCSV(`historico-cliente-${id}.csv`, [['Cliente', c.nome], ['Telefone', c.telefone], [],
+        ['Data', 'Descrição', 'Forma', 'Situação', 'Valor'], ...r.lancamentos.map(l => [dataBR(l.data), l.descricao, FORMAS[l.forma_pagamento] || '', l.status, l.valor])]);
+    }
+
+    // ---------- Funcionários ----------
+    async function relFuncionarios() {
+      const fid = param('funcionario');
+      if (fid) return relPagamento(fid);
+      const r = await API.req(`/api/relatorios/funcionarios?de=${de}&ate=${ate}`);
+      cabecalhoImpressao('Relatório de funcionários · ' + periodoTxt());
+      const t = r.funcionarios.reduce((a, f) => ({ c: a.c + f.carros, f: a.f + f.faturado, co: a.co + f.comissao, sp: a.sp + f.salario_pago, cp: a.cp + f.comissao_paga }), { c: 0, f: 0, co: 0, sp: 0, cp: 0 });
+      conteudo.replaceChildren(
+        grade(numero('Carros atendidos', String(t.c)), numero('Faturado pela equipe', moeda(t.f), '#15803D'),
+          numero('Comissão gerada', moeda(t.co)), numero('Pago à equipe', moeda(t.sp + t.cp), '#B91C1C', 'salários + comissões')),
+        secao('Desempenho e pagamentos no período', tabela(
+          [{ t: 'Funcionário' }, { t: 'Carros', num: true }, { t: 'Faturado', num: true }, { t: 'Comissão gerada', num: true }, { t: 'Comissão paga', num: true }, { t: 'Salário pago', num: true }, { t: '' }],
+          r.funcionarios.map(f => [f.nome + (f.excluido ? ' (excluído)' : ''), f.carros, moeda(f.faturado), moeda(f.comissao), moeda(f.comissao_paga), moeda(f.salario_pago),
+            el('button', { class: 'botao sec peq nao-imprimir', type: 'button', onclick: () => { atualizarUrl({ funcionario: f.id }); carregar(); } }, 'Relação de pagamento')]),
+          ['Total', t.c, moeda(t.f), moeda(t.co), moeda(t.cp), moeda(t.sp), ''])),
+        el('p', { class: 'dica' }, 'A comissão conta os carros com pagamento recebido no período, pelo colaborador responsável pela entrada. "Pago" considera a data do pagamento.'));
+      csvAtual = () => baixarCSV(`relatorio-funcionarios-${de}-a-${ate}.csv`, [['Funcionário', 'Carros', 'Faturado', 'Comissão gerada', 'Comissão paga', 'Salário pago'],
+        ...r.funcionarios.map(f => [f.nome, f.carros, f.faturado, f.comissao, f.comissao_paga, f.salario_pago])]);
+    }
+
+    async function relPagamento(id) {
+      const r = await API.req(`/api/relatorios/funcionarios/${id}?mes=${mes}`);
+      const f = r.funcionario;
+      const [a, m] = mes.split('-');
+      cabecalhoImpressao(`Relação de pagamento · ${f.nome} · ${m}/${a}`);
+      const iMes = el('input', { type: 'month', value: mes, style: 'width:170px', 'aria-label': 'Mês de referência', onchange: (e) => { mes = e.target.value || mes; atualizarUrl({ funcionario: id }); carregar(); } });
+      const regra = f.comissao_tipo === 'fixo' ? `${moeda(f.comissao_valor)} por carro` : `${String(f.comissao_valor).replace('.', ',')}% do valor recebido`;
+      const msgP = el('div', { class: 'msg' });
+      const pagarSaldo = async (tipo, valor) => {
+        if (!(await confirmar(`Lançar ${tipo === 'salario' ? 'salário' : 'comissão'} de ${moeda(valor)} para ${f.nome} (referência ${m}/${a}) como pago hoje?`, { titulo: 'Registrar pagamento', botao: 'Sim, lançar' }))) return;
+        try { await API.req('/api/financeiro/pagar', { metodo: 'POST', corpo: { colaborador_id: id, tipo, mes, valor } }); await carregar(); }
+        catch (e) { mostrarMsg(msgP, e.message); }
+      };
+      const pagoSal = r.pagamentos.filter(p => p.categoria === 'salario').reduce((x, p) => x + p.valor, 0);
+      const pagoCom = r.pagamentos.filter(p => p.categoria === 'comissao').reduce((x, p) => x + p.valor, 0);
+      const faltaSal = Math.round((r.salario - pagoSal) * 100) / 100, faltaCom = Math.round((r.comissao - pagoCom) * 100) / 100;
+
+      conteudo.replaceChildren(
+        el('div', { class: 'acoes nao-imprimir' }, el('button', { class: 'botao sec peq', type: 'button', onclick: () => { atualizarUrl(); carregar(); } }, '◀ Voltar para funcionários'),
+          el('label', { style: 'flex-direction:row;align-items:center;gap:8px' }, 'Mês de referência', iMes)),
+        el('section', { class: 'card' }, el('h2', { style: 'margin:0' }, `Relação de pagamento · ${f.nome}`),
+          el('p', { class: 'dica', style: 'margin:4px 0 0' }, `Referência ${m}/${a} · salário ${moeda(f.salario)} · comissão ${regra}`)),
+        grade(numero('Carros', String(r.carros.length)), numero('Comissão do mês', moeda(r.comissao)), numero('Salário', moeda(r.salario)),
+          numero('Total a receber', moeda(r.total_devido), null, 'salário + comissão'), numero('Já pago', moeda(r.total_pago), '#15803D'),
+          numero(r.saldo > 0.004 ? 'Saldo a pagar' : r.saldo < -0.004 ? 'Pago a mais' : 'Saldo', moeda(Math.abs(r.saldo)), r.saldo > 0.004 ? '#B91C1C' : '#15803D')),
+        secao('Comissão por carro', tabela([{ t: 'Data' }, { t: 'Nº' }, { t: 'Veículo' }, { t: 'Cliente' }, { t: 'Recebido', num: true }, { t: 'Comissão', num: true }],
+          r.carros.map(c => [dataBR(c.data), c.ordem_id ? el('a', { href: 'ordem.html?id=' + c.ordem_id }, '#' + c.ordem_id) : '—', [c.modelo, c.placa].filter(Boolean).join(' · '), c.cliente, moeda(c.recebido), moeda(c.comissao)]),
+          ['Total', '', '', '', moeda(r.faturado), moeda(r.comissao)], 'Nenhum carro com pagamento recebido neste mês.')),
+        secao('Pagamentos feitos (com comprovantes)', tabela([{ t: 'Data' }, { t: 'Tipo' }, { t: 'Descrição' }, { t: 'Valor', num: true }, { t: 'Comprovante' }],
+          r.pagamentos.map(p => [dataBR(p.data), p.categoria === 'salario' ? 'Salário' : 'Comissão', p.descricao, moeda(p.valor),
+            el('div', { class: 'acoes', style: 'gap:6px' },
+              p.tem_comprovante ? el('button', { class: 'botao sec peq', type: 'button', onclick: () => abrirArquivoProtegido(`/api/lancamentos/${p.id}/comprovante`).catch(e => mostrarMsg(msgP, e.message)) }, 'Ver') : el('span', { class: 'dica' }, 'sem comprovante'),
+              el('label', { class: 'botao sec peq nao-imprimir', style: 'flex-direction:row;cursor:pointer' }, p.tem_comprovante ? 'Trocar' : 'Anexar',
+                el('input', { type: 'file', accept: 'image/*,application/pdf', style: 'display:none', onchange: async (ev) => {
+                  const arq = ev.target.files[0]; ev.target.value = ''; if (!arq) return;
+                  try { await API.req(`/api/lancamentos/${p.id}/comprovante`, { metodo: 'POST', arquivo: arq.type.startsWith('image/') ? await comprimirImagem(arq) : arq }); await carregar(); }
+                  catch (e) { mostrarMsg(msgP, e.message); }
+                } })))]),
+          ['', '', 'Total pago', moeda(r.total_pago), ''], 'Nenhum pagamento lançado para este mês.'),
+          el('div', { class: 'acoes nao-imprimir', style: 'margin-top:12px' },
+            faltaCom > 0.004 ? el('button', { class: 'botao peq', type: 'button', onclick: () => pagarSaldo('comissao', faltaCom) }, 'Pagar comissão ' + moeda(faltaCom)) : null,
+            faltaSal > 0.004 ? el('button', { class: 'botao sec peq', type: 'button', onclick: () => pagarSaldo('salario', faltaSal) }, 'Lançar salário ' + moeda(faltaSal)) : null),
+          msgP),
+        el('div', { class: 'so-impressao' }, el('div', { style: 'margin-top:48px;display:flex;gap:48px' },
+          el('div', { style: 'flex:1;border-top:1px solid #000;padding-top:6px;text-align:center' }, f.nome),
+          el('div', { style: 'flex:1;border-top:1px solid #000;padding-top:6px;text-align:center' }, empresa.nome_fantasia))));
+      csvAtual = () => baixarCSV(`pagamento-${f.nome.replace(/\W+/g, '-')}-${mes}.csv`, [['Relação de pagamento', f.nome, `${m}/${a}`], [],
+        ['Data', 'Entrada', 'Veículo', 'Cliente', 'Recebido', 'Comissão'], ...r.carros.map(c => [dataBR(c.data), c.ordem_id, [c.modelo, c.placa].filter(Boolean).join(' '), c.cliente, c.recebido, c.comissao]),
+        [], ['Salário', r.salario], ['Comissão', r.comissao], ['Total devido', r.total_devido], ['Total pago', r.total_pago], ['Saldo', r.saldo], [],
+        ['Data pagamento', 'Tipo', 'Descrição', 'Valor', 'Comprovante'], ...r.pagamentos.map(p => [dataBR(p.data), p.categoria, p.descricao, p.valor, p.tem_comprovante ? 'sim' : 'não'])]);
+    }
+
+    async function carregar() {
+      limparMsg(msg); csvAtual = null;
+      const extra = {};
+      if (param('cliente') && aba === 'clientes') extra.cliente = param('cliente');
+      if (param('funcionario') && aba === 'funcionarios') extra.funcionario = param('funcionario');
+      atualizarUrl(extra);
+      desenharFiltros();
+      conteudo.replaceChildren(el('div', { class: 'vazio' }, 'Carregando...'));
+      try {
+        if (aba === 'clientes') await relClientes();
+        else if (aba === 'funcionarios') await relFuncionarios();
+        else await relEmpresa();
+      } catch (e) { conteudo.replaceChildren(); mostrarMsg(msg, e.message); }
+    }
+    document.getElementById('csv').addEventListener('click', () => csvAtual ? csvAtual() : mostrarMsg(msg, 'Nada para exportar.'));
+
+    (async () => {
+      try { ({ empresa } = await montarLayout('relatorios', { somenteAdmin: true })); await carregar(); }
+      catch (e) { mostrarMsg(msg, e.message); }
+    })();
+  </script>
+</body>
+</html>
