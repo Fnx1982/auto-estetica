@@ -33,6 +33,8 @@
 
       const totais = [el('div', { class: 'total-linha' }, el('span', {}, 'Subtotal'), el('span', {}, moeda(o.subtotal)))];
       if (o.desconto_promo) totais.push(el('div', { class: 'total-linha verde' }, el('span', {}, 'Promoções'), el('span', {}, '− ' + moeda(o.desconto_promo))));
+      if (o.ajuste > 0) totais.push(el('div', { class: 'total-linha verde' }, el('span', {}, 'Descontos nos itens'), el('span', {}, '− ' + moeda(o.ajuste))));
+      if (o.ajuste < 0) totais.push(el('div', { class: 'total-linha' }, el('span', {}, 'Serviços adicionais nos itens'), el('span', {}, '+ ' + moeda(-o.ajuste))));
       if (o.desconto_pagamento) totais.push(el('div', { class: 'total-linha verde' }, el('span', {}, 'Desconto no ' + FORMAS[o.forma_pagamento]), el('span', {}, '− ' + moeda(o.desconto_pagamento))));
       if (o.desconto_extra) totais.push(el('div', { class: 'total-linha verde' }, el('span', {}, 'Desconto especial'), el('span', {}, '− ' + moeda(o.desconto_extra))));
       totais.push(el('div', { class: 'total-linha grande' }, el('span', {}, 'Total'), el('span', {}, moeda(o.total))));

@@ -36,7 +36,7 @@
   <script src="js/veiculo.js"></script>
   <script>
     const painel = document.getElementById('painel-cliente');
-    let timer = null;
+    let timer = null, admin = false;
 
     async function buscar() {
       const q = document.getElementById('busca').value;
@@ -46,7 +46,7 @@
         alvo.replaceChildren(...lista.map(c => el('div', { class: 'lista-item', style: 'cursor:pointer', onclick: () => abrir(c.id) },
           el('div', {}, el('b', {}, c.nome), el('small', {}, c.telefone || 'sem telefone'),
             el('small', {}, c.veiculos.map(veiculoTexto).join(' | ') || 'sem veículo')),
-          el('span', { class: 'dica' }, 'abrir →'))));
+          el('span', { class: 'botao sec peq' }, 'Abrir / editar'))));
         if (!lista.length) alvo.append(el('div', { class: 'vazio' }, q ? 'Nenhum cliente encontrado.' : 'Nenhum cliente cadastrado ainda.'));
       } catch (e) { mostrarMsg(document.getElementById('msg'), e.message); }
     }
@@ -60,7 +60,12 @@
           el('label', {}, 'E-mail', el('input', { name: 'email', type: 'email', maxlength: 120, value: c.email || '' })),
           el('label', {}, 'Observações', el('input', { name: 'observacoes', maxlength: 500, value: c.observacoes || '' }))),
         el('div', { class: 'msg', style: 'margin-top:14px' }),
-        el('div', { class: 'acoes', style: 'margin-top:16px' }, el('button', { class: 'botao', type: 'submit' }, c.id ? 'Salvar' : 'Cadastrar cliente')));
+        el('div', { class: 'acoes', style: 'margin-top:16px' }, el('button', { class: 'botao', type: 'submit' }, c.id ? 'Salvar alterações' : 'Cadastrar cliente'),
+          c.id && admin ? el('button', { class: 'botao sec', type: 'button', onclick: async () => {
+            if (!confirm(`Excluir o cliente ${c.nome} e os veículos dele?`)) return;
+            try { await API.req('/api/clientes/' + c.id, { metodo: 'DELETE' }); painel.replaceChildren(el('section', { class: 'card vazio' }, 'Cliente excluído.')); buscar(); }
+            catch (e) { mostrarMsg(f.querySelector('.msg'), e.message); }
+          } }, 'Excluir cliente') : null));
       aplicarMascara(f.querySelector('[name=telefone]'), formatarTelefone);
       f.addEventListener('submit', async (ev) => {
         ev.preventDefault();
@@ -81,7 +86,7 @@
         el('div', { class: 'acoes', style: 'margin-top:12px' }, el('button', { class: 'botao peq', type: 'button', onclick: salvar }, 'Salvar veículo')));
       async function salvar() {
         try {
-          const c = await API.req(v.id ? '/api/veiculos/' + v.id : '/api/clientes/' + clienteId + '/veiculos', { metodo: v.id ? 'PUT' : 'POST', corpo: fv.dados() });
+          const c = await API.req(v.id ? '/api/veiculos/' + v.id : '/api/clientes/' + clienteId + '/veiculos', { metodo: v.id ? 'PUT' : 'POST', corpo: await fv.dados() });
           desenharCliente(c); buscar();
         } catch (e) { mostrarMsg(msg, e.message); }
       }
@@ -91,7 +96,11 @@
             el('div', { class: 'acoes' },
               el('a', { class: 'botao peq', href: 'entrada.html?cliente=' + clienteId + '&veiculo=' + v.id, style: 'text-decoration:none' }, 'Dar entrada'),
               el('a', { class: 'botao sec peq', href: 'orcamentos.html?cliente=' + clienteId + '&veiculo=' + v.id, style: 'text-decoration:none' }, 'Orçamento'),
-              el('button', { class: 'botao sec peq', type: 'button', onclick: () => (corpo.style.display = corpo.style.display ? '' : 'none') }, 'Editar')))
+              el('button', { class: 'botao sec peq', type: 'button', onclick: () => (corpo.style.display = corpo.style.display ? '' : 'none') }, 'Editar'),
+              admin ? el('button', { class: 'botao sec peq', type: 'button', onclick: async () => {
+                if (!confirm('Excluir este veículo?')) return;
+                try { desenharCliente(await API.req('/api/veiculos/' + v.id, { metodo: 'DELETE' })); buscar(); } catch (e) { mostrarMsg(msg, e.message); corpo.style.display = ''; }
+              } }, 'Excluir') : null))
         : el('button', { class: 'botao sec', type: 'button', onclick: () => (corpo.style.display = corpo.style.display ? '' : 'none') }, '+ Adicionar veículo');
       return el('div', {}, cab, corpo);
     }
@@ -119,7 +128,8 @@
 
     (async () => {
       try {
-        await montarLayout('clientes');
+        const { usuario } = await montarLayout('clientes');
+        admin = usuario.papel === 'admin';
         buscar();
         if (param('id')) abrir(param('id'));
       } catch (e) { mostrarMsg(document.getElementById('msg'), e.message); }

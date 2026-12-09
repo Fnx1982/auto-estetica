@@ -63,7 +63,8 @@
           numero('No pátio agora', p.fila + p.execucao + p.pronto, 'patio.html'),
           numero('Prontos p/ retirada', p.pronto, 'patio.html', '#15803D'),
           numero('Orçamentos aguardando resposta', p.orcamentos_aguardando, 'orcamentos.html'),
-          numero('Itens para comprar', p.comprar.length, 'estoque.html', p.comprar.length ? '#C2410C' : null));
+          numero('Itens para comprar', p.comprar.length, 'estoque.html', p.comprar.length ? '#C2410C' : null),
+          ...(p.caixa_hoje ? [numero('Caixa de hoje', moeda(p.caixa_hoje.entradas - p.caixa_hoje.saidas), 'financeiro.html', p.caixa_hoje.entradas - p.caixa_hoje.saidas >= 0 ? '#15803D' : '#B91C1C')] : []));
 
         document.getElementById('patio').replaceChildren(...(abertas.length ? abertas.map(o => el('div', { class: 'lista-item' },
           el('div', {}, el('a', { href: 'ordem.html?id=' + o.id }, el('b', {}, [o.marca, o.modelo].filter(Boolean).join(' ') || 'Veículo')),

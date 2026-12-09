@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Financeiro</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap">
+  <link rel="stylesheet" href="css/estilo.css">
+</head>
+<body>
+  <div class="app">
+    <main class="conteudo">
+      <div class="cabecalho acoes" style="justify-content:space-between">
+        <div><h1>Financeiro</h1><p>Entradas, saídas, salários, comissões, manutenção, quebras e o resultado do mês</p></div>
+        <div class="acoes">
+          <button class="botao sec peq" type="button" id="mes-ant" aria-label="Mês anterior">◀</button>
+          <input type="month" id="mes" style="width:170px" aria-label="Mês">
+          <button class="botao sec peq" type="button" id="mes-prox" aria-label="Próximo mês">▶</button>
+        </div>
+      </div>
+      <div id="msg" class="msg"></div>
+
+      <div class="grade" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr))" id="numeros"></div>
+
+      <div class="linha">
+        <div class="col" style="flex:1.4 1 520px">
+          <section class="card">
+            <div class="acoes" style="justify-content:space-between;margin-bottom:10px">
+              <h2 style="margin:0">Extrato do mês</h2>
+              <div class="chips" id="filtro"></div>
+            </div>
+            <div class="tabela"><table style="min-width:560px">
+              <thead><tr><th>Data</th><th>Descrição</th><th>Categoria</th><th style="text-align:right">Valor</th><th></th></tr></thead>
+              <tbody id="extrato"></tbody>
+            </table></div>
+          </section>
+          <section class="card">
+            <h2>Equipe: salários e comissões do mês</h2>
+            <p class="dica" style="font-size:14px;margin:-6px 0 12px">A comissão conta os carros com pagamento recebido no mês, pelo colaborador responsável pela entrada. Salário e comissão de cada um são definidos em Colaboradores.</p>
+            <div class="tabela"><table style="min-width:640px">
+              <thead><tr><th>Colaborador</th><th>Carros</th><th>Faturado</th><th>Comissão</th><th>Salário</th><th></th></tr></thead>
+              <tbody id="equipe"></tbody>
+            </table></div>
+          </section>
+        </div>
+
+        <div class="col" style="flex:1 1 320px">
+          <form class="card" id="form-lanc" style="display:flex;flex-direction:column;gap:12px">
+            <h2 style="margin:0">Novo lançamento</h2>
+            <div class="chips" id="tipo"></div>
+            <label>Categoria<select name="categoria" id="categoria"></select></label>
+            <label>Descrição<input name="descricao" maxlength="200" required placeholder="Ex.: conta de luz de novembro"></label>
+            <div class="grade">
+              <label>Valor (R$)<input name="valor" type="number" min="0.01" step="0.01" required></label>
+              <label>Data<input name="data" type="date" required></label>
+            </div>
+            <label>Forma de pagamento<select name="forma_pagamento"><option value="">—</option><option value="pix">PIX</option><option value="dinheiro">Dinheiro</option><option value="debito">Débito</option><option value="credito">Crédito</option></select></label>
+            <div id="msg-lanc" class="msg"></div>
+            <button class="botao" type="submit">Lançar</button>
+            <p class="dica" style="margin:0">O pagamento dos serviços entra sozinho quando você clica em "Receber pagamento" na entrada do veículo.</p>
+          </form>
+          <section class="card">
+            <h2>Por categoria</h2>
+            <div id="categorias"></div>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script src="js/config.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/layout.js"></script>
+  <script>
+    const msg = document.getElementById('msg');
+    const inputMes = document.getElementById('mes');
+    const form = document.getElementById('form-lanc');
+    let dados = null, tipoLanc = 'saida', filtro = 'todos';
+
+    function mesAtual() { return new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' }).slice(0, 7); }
+    function mudarMes(d) {
+      const [a, m] = inputMes.value.split('-').map(Number);
+      const n = new Date(a, m - 1 + d, 1);
+      inputMes.value = `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}`;
+      carregar();
+    }
+    const numero = (rotulo, valor, cor, sub) => el('div', { class: 'card' },
+      el('div', { class: 'dica', style: 'font-size:13px' }, rotulo),
+      el('div', { class: 'titulo', style: `font-size:28px;font-weight:700;margin-top:6px;color:${cor}` }, valor),
+      sub ? el('div', { class: 'dica' }, sub) : null);
+
+    function desenharTipo() {
+      document.getElementById('tipo').replaceChildren(...[['saida', 'Saída (gasto)'], ['entrada', 'Entrada']].map(([v, t]) =>
+        el('button', { type: 'button', class: 'chip' + (tipoLanc === v ? ' on' : ''), onclick: () => { tipoLanc = v; desenharTipo(); } }, t)));
+      if (dados) document.getElementById('categoria').replaceChildren(...Object.entries(dados.categorias[tipoLanc])
+        .filter(([k]) => !['salario', 'comissao'].includes(k))
+        .map(([k, n]) => el('option', { value: k }, n)));
+    }
+
+    function desenhar() {
+      const t = dados.totais;
+      const lucro = t.resultado >= 0;
+      document.getElementById('numeros').replaceChildren(
+        numero('Entradas', moeda(t.entradas), '#15803D'),
+        numero('Saídas', moeda(t.saidas), '#B91C1C'),
+        numero(lucro ? 'Lucro do mês' : 'Prejuízo do mês', moeda(Math.abs(t.resultado)), lucro ? '#15803D' : '#B91C1C',
+          t.entradas ? `margem ${(t.resultado / t.entradas * 100).toFixed(1).replace('.', ',')}%` : null),
+        numero('Quebras / danos', moeda((dados.por_categoria.find(c => c.categoria === 'quebra') || { total: 0 }).total), '#9A3412'));
+
+      document.getElementById('filtro').replaceChildren(...[['todos', 'Todos'], ['entrada', 'Entradas'], ['saida', 'Saídas']].map(([v, n]) =>
+        el('button', { type: 'button', class: 'chip' + (filtro === v ? ' on' : ''), style: 'padding:6px 12px;min-height:32px', onclick: () => { filtro = v; desenhar(); } }, n)));
+      const lista = dados.lancamentos.filter(l => filtro === 'todos' || l.tipo === filtro);
+      document.getElementById('extrato').replaceChildren(...(lista.length ? lista.map(l => el('tr', {},
+        el('td', {}, dataBR(l.data)),
+        el('td', {}, l.ordem_id ? el('a', { href: 'ordem.html?id=' + l.ordem_id }, l.descricao) : l.descricao,
+          l.forma_pagamento ? el('small', { class: 'dica', style: 'display:block' }, ({ pix: 'PIX', dinheiro: 'Dinheiro', debito: 'Débito', credito: 'Crédito' })[l.forma_pagamento]) : null),
+        el('td', {}, el('span', { class: 'st ' + (l.tipo === 'entrada' ? 'pronto' : l.categoria === 'quebra' ? 'alerta' : 'fila') }, dados.categorias[l.tipo][l.categoria] || l.categoria)),
+        el('td', { style: `text-align:right;font-weight:700;white-space:nowrap;color:${l.tipo === 'entrada' ? '#15803D' : '#B91C1C'}` }, (l.tipo === 'entrada' ? '+ ' : '− ') + moeda(l.valor)),
+        el('td', { style: 'text-align:right;width:44px' }, el('button', { class: 'botao sec peq', type: 'button', title: 'Excluir lançamento', 'aria-label': 'Excluir lançamento ' + l.descricao, style: 'min-width:36px;padding:6px 10px', onclick: () => excluir(l) }, '×'))))
+        : [el('tr', {}, el('td', { colspan: 5, class: 'vazio' }, 'Nenhum lançamento neste mês.'))]));
+
+      document.getElementById('equipe').replaceChildren(...(dados.equipe.length ? dados.equipe.map(u => {
+        const faltaCom = Math.max(0, u.comissao_devida - u.comissao_paga), faltaSal = Math.max(0, u.salario - u.salario_pago);
+        const regra = u.comissao_tipo === 'fixo' ? `${moeda(u.comissao_valor)} por carro` : `${u.comissao_valor}% do faturado`;
+        return el('tr', {},
+          el('td', {}, el('b', {}, u.nome), u.excluido ? ' (excluído)' : '', el('small', { class: 'dica', style: 'display:block' }, u.comissao_valor ? regra : 'sem comissão definida')),
+          el('td', {}, u.carros),
+          el('td', {}, moeda(u.faturado)),
+          el('td', {}, moeda(u.comissao_devida), el('small', { class: 'dica', style: 'display:block' }, 'pago ' + moeda(u.comissao_paga))),
+          el('td', {}, moeda(u.salario), el('small', { class: 'dica', style: 'display:block' }, 'pago ' + moeda(u.salario_pago))),
+          el('td', { style: 'text-align:right' }, el('div', { class: 'acoes', style: 'justify-content:flex-end;gap:6px' },
+            faltaCom > 0.004 ? el('button', { class: 'botao peq', type: 'button', onclick: () => pagar(u, 'comissao', faltaCom) }, 'Pagar comissão ' + moeda(faltaCom)) : null,
+            faltaSal > 0.004 ? el('button', { class: 'botao sec peq', type: 'button', onclick: () => pagar(u, 'salario', faltaSal) }, 'Lançar salário ' + moeda(faltaSal)) : null)));
+      }) : [el('tr', {}, el('td', { colspan: 6, class: 'vazio' }, 'Ninguém na equipe.'))]));
+
+      document.getElementById('categorias').replaceChildren(...(dados.por_categoria.length ? dados.por_categoria.map(c => el('div', { class: 'lista-item' },
+        el('span', {}, c.nome), el('b', { style: `color:${c.tipo === 'entrada' ? '#15803D' : '#B91C1C'}` }, (c.tipo === 'entrada' ? '+ ' : '− ') + moeda(c.total))))
+        : [el('div', { class: 'vazio' }, 'Sem movimento.')]));
+      desenharTipo();
+    }
+
+    async function carregar() {
+      limparMsg(msg);
+      try { dados = await API.req('/api/financeiro?mes=' + inputMes.value); desenhar(); }
+      catch (e) { mostrarMsg(msg, e.message); }
+    }
+
+    async function pagar(u, tipo, valor) {
+      if (!confirm(`Lançar ${tipo === 'salario' ? 'salário' : 'comissão'} de ${moeda(valor)} para ${u.nome} como saída?`)) return;
+      try { dados = await API.req('/api/financeiro/pagar', { metodo: 'POST', corpo: { colaborador_id: u.id, tipo, mes: inputMes.value } }); desenhar(); }
+      catch (e) { mostrarMsg(msg, e.message); }
+    }
+
+    async function excluir(l) {
+      if (!confirm(`Excluir o lançamento "${l.descricao}" de ${moeda(l.valor)}?`)) return;
+      try { await API.req('/api/lancamentos/' + l.id, { metodo: 'DELETE' }); carregar(); }
+      catch (e) { mostrarMsg(msg, e.message); }
+    }
+
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const m = document.getElementById('msg-lanc');
+      limparMsg(m);
+      const d = Object.fromEntries(new FormData(form));
+      d.tipo = tipoLanc;
+      try {
+        await API.req('/api/lancamentos', { metodo: 'POST', corpo: d });
+        mostrarMsg(m, 'Lançado.', 'ok');
+        form.descricao.value = ''; form.valor.value = '';
+        if (d.data.slice(0, 7) !== inputMes.value) inputMes.value = d.data.slice(0, 7);
+        carregar();
+      } catch (e) { mostrarMsg(m, e.message); }
+    });
+
+    document.getElementById('mes-ant').addEventListener('click', () => mudarMes(-1));
+    document.getElementById('mes-prox').addEventListener('click', () => mudarMes(1));
+    inputMes.addEventListener('change', carregar);
+
+    (async () => {
+      try {
+        await montarLayout('financeiro', { somenteAdmin: true });
+        inputMes.value = mesAtual();
+        form.data.value = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+        await carregar();
+      } catch (e) { mostrarMsg(msg, e.message); }
+    })();
+  </script>
+</body>
+</html>

@@ -23,6 +23,10 @@
             <div class="chips" id="status"></div>
             <div id="aviso-pronto" style="margin-top:14px"></div>
           </section>
+          <section class="card" id="receber">
+            <h2>Pagamento</h2>
+            <div id="pagamento"></div>
+          </section>
           <section class="card">
             <h2>Dados</h2>
             <div class="grade">
@@ -65,12 +69,14 @@
   <script src="js/config.js"></script>
   <script src="js/api.js"></script>
   <script src="js/layout.js"></script>
+  <script src="js/carro3d.js"></script>
   <script src="js/carro.js"></script>
   <script>
     const STATUS = [['fila', 'Na fila'], ['execucao', 'Em execução'], ['pronto', 'Pronto'], ['entregue', 'Entregue'], ['cancelado', 'Cancelado']];
     const ST_ORC = { rascunho: 'Rascunho', enviado: 'Enviado', aprovado: 'Aprovado', recusado: 'Recusado' };
     const id = param('id');
-    let ordem = null, empresa = null, selecionada = null;
+    let ordem = null, empresa = null, usuario = null, selecionada = null;
+    const FORMAS = [['pix', 'PIX'], ['dinheiro', 'Dinheiro'], ['debito', 'Débito'], ['credito', 'Crédito']];
     const fotoCache = {};
     const mapa = criarMapaCarro(document.getElementById('mapa'), { aoClicar: (p) => { selecionada = p; desenharMapa(); } });
 
@@ -94,7 +100,10 @@
 
       document.getElementById('acoes-topo').replaceChildren(
         el('a', { class: 'botao', style: 'text-decoration:none', href: `orcamentos.html?cliente=${o.cliente_id}&veiculo=${o.veiculo_id}&ordem=${o.id}` }, 'Gerar orçamento'),
-        el('a', { class: 'botao sec', style: 'text-decoration:none', href: 'clientes.html?id=' + o.cliente_id }, 'Ver cliente'));
+        el('a', { class: 'botao sec', style: 'text-decoration:none', href: 'clientes.html?id=' + o.cliente_id }, 'Editar cliente / veículo'),
+        el('a', { class: 'botao sec', style: 'text-decoration:none', href: 'patio.html' }, 'Voltar ao pátio'),
+        usuario.papel === 'admin' ? el('button', { class: 'botao sec', type: 'button', onclick: excluirOrdem }, 'Excluir entrada') : null);
+      desenharPagamento();
 
       document.getElementById('status').replaceChildren(...STATUS.map(([v, t]) =>
         el('button', { type: 'button', class: 'chip' + (o.status === v ? ' on' : ''), onclick: () => mudarStatus(v) }, t)));
@@ -134,6 +143,39 @@
     }
 
     async function recarregar() { ordem = await API.req('/api/ordens/' + id); desenhar(); }
+
+    function desenharPagamento() {
+      const o = ordem, box = document.getElementById('pagamento');
+      const lista = o.pagamentos.map(p => el('div', { class: 'lista-item' },
+        el('span', {}, dataBR(p.data), ' · ', (FORMAS.find(f => f[0] === p.forma_pagamento) || [, ''])[1]), el('b', { class: 'verde' }, moeda(p.valor))));
+      const valor = el('input', { type: 'number', min: 0.01, step: 0.01, style: 'width:140px', value: o.pagamentos.length ? '' : (o.valor_sugerido ?? ''), 'aria-label': 'Valor recebido' });
+      let forma = 'pix';
+      const formas = el('div', { class: 'chips' });
+      const desenharFormas = () => formas.replaceChildren(...FORMAS.map(([v, t]) => el('button', { type: 'button', class: 'chip' + (forma === v ? ' on' : ''), onclick: () => { forma = v; desenharFormas(); } }, t)));
+      desenharFormas();
+      const msg = el('div', { class: 'msg' });
+      const botao = el('button', { class: 'botao', type: 'button', onclick: async () => {
+        limparMsg(msg); botao.disabled = true;
+        try {
+          ordem = await API.req('/api/ordens/' + id + '/receber', { metodo: 'POST', corpo: { valor: valor.value, forma_pagamento: forma, complemento: o.pagamentos.length > 0 } });
+          desenhar();
+        } catch (e) { mostrarMsg(msg, e.message); botao.disabled = false; }
+      } }, o.pagamentos.length ? 'Lançar valor complementar' : 'Receber pagamento');
+      box.replaceChildren(
+        o.pagamentos.length ? el('div', { class: 'msg ok', style: 'display:block;margin-bottom:10px' }, `Recebido: ${moeda(o.recebido)}`) : null,
+        ...lista,
+        el('div', { style: 'display:flex;flex-direction:column;gap:10px;margin-top:10px' },
+          o.valor_sugerido != null && !o.pagamentos.length ? el('span', { class: 'dica' }, `Valor do orçamento: ${moeda(o.valor_sugerido)}`) : null,
+          el('label', { style: 'flex-direction:row;align-items:center;gap:10px' }, 'Valor (R$)', valor), formas, msg, botao,
+          el('span', { class: 'dica' }, 'O valor entra no Financeiro e conta na comissão do colaborador responsável.')));
+      if (location.hash === '#receber' && !o.pagamentos.length) { document.getElementById('receber').scrollIntoView({ behavior: 'smooth' }); history.replaceState(null, '', location.pathname + location.search); }
+    }
+
+    async function excluirOrdem() {
+      if (!confirm('Excluir esta entrada, as avarias e as fotos? Não dá para desfazer.')) return;
+      try { await API.req('/api/ordens/' + id, { metodo: 'DELETE' }); location.href = 'patio.html'; }
+      catch (e) { mostrarMsg(document.getElementById('msg'), e.message); }
+    }
 
     async function mudarStatus(s) {
       if (s === 'cancelado' && !confirm('Cancelar esta entrada?')) return;
@@ -190,7 +232,7 @@
 
     (async () => {
       try {
-        ({ empresa } = await montarLayout('patio'));
+        ({ empresa, usuario } = await montarLayout('patio'));
         const colabs = await API.req('/api/colaboradores');
         document.getElementById('colaborador').replaceChildren(el('option', { value: '' }, '— sem responsável —'), ...colabs.map(c => el('option', { value: c.id }, c.nome)));
         aplicarMascara(document.getElementById('km'), formatarKm);

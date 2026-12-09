@@ -8,7 +8,7 @@ const ITENS_MENU = [
   { id: 'orcamentos', nome: 'Orçamentos', href: 'orcamentos.html' },
   { id: 'servicos', nome: 'Serviços e preços', href: 'servicos.html' },
   { id: 'estoque', nome: 'Estoque', href: 'estoque.html' },
-  { id: 'financeiro', nome: 'Financeiro / caixa', breve: true, admin: true },
+  { id: 'financeiro', nome: 'Financeiro', href: 'financeiro.html', admin: true },
   { id: 'usuarios', nome: 'Colaboradores', href: 'usuarios.html', admin: true },
   { id: 'empresa', nome: 'Empresa', href: 'empresa.html', admin: true }
 ];

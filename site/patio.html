@@ -11,7 +11,7 @@
   <div class="app">
     <main class="conteudo">
       <div class="cabecalho acoes" style="justify-content:space-between">
-        <div><h1>Pátio</h1><p>Carros que estão na empresa agora. Atualiza sozinho a cada minuto.</p></div>
+        <div><h1>Pátio</h1><p>Carros na empresa agora. Mude o status pelo botão ou pela lista, inclusive para voltar uma etapa. Atualiza sozinho a cada minuto.</p></div>
         <a class="botao" href="entrada.html" style="text-decoration:none">+ Entrada de veículo</a>
       </div>
       <div id="msg" class="msg"></div>
@@ -34,13 +34,21 @@
       ['pronto', 'Pronto p/ retirada', ['entregue', 'Entregue ao cliente']]
     ];
 
+    const STATUS = [['fila', 'Na fila'], ['execucao', 'Em execução'], ['pronto', 'Pronto'], ['entregue', 'Entregue'], ['cancelado', 'Cancelado']];
+
     function cartao(o, proximo) {
+      const sel = el('select', { 'aria-label': 'Mudar status', style: 'padding:8px 10px;font-size:13px', onchange: (e) => mover(o, e.target.value) },
+        STATUS.map(([v, t]) => el('option', { value: v, selected: v === o.status }, t)));
       return el('div', { class: 'cartao' },
         el('a', { class: 'titulo', href: 'ordem.html?id=' + o.id }, [o.marca, o.modelo].filter(Boolean).join(' ') || 'Veículo', o.placa ? ' · ' + o.placa : ''),
         el('div', {}, o.cliente_nome),
         el('div', { class: 'dica' }, `#${o.id} · entrou ${dataHora(o.entrada_em)}${o.colaborador_nome ? ' · ' + o.colaborador_nome : ''}`),
-        o.qtd_avarias ? el('span', { class: 'st alerta', style: 'align-self:flex-start' }, `${o.qtd_avarias} avaria(s) na entrada`) : null,
-        el('button', { class: 'botao peq', type: 'button', onclick: () => mover(o.id, proximo[0]) }, proximo[1] + ' →'));
+        el('div', { class: 'acoes', style: 'gap:6px' },
+          o.qtd_avarias ? el('span', { class: 'st alerta' }, `${o.qtd_avarias} avaria(s)`) : null,
+          o.recebido ? el('span', { class: 'st pronto' }, 'pago ' + moeda(o.recebido)) : null),
+        el('button', { class: 'botao peq', type: 'button', onclick: () => mover(o, proximo[0]) }, proximo[1] + ' →'),
+        el('div', { class: 'acoes', style: 'gap:6px' }, sel,
+          el('a', { class: 'botao sec peq', href: 'ordem.html?id=' + o.id, style: 'text-decoration:none' }, 'Abrir / editar')));
     }
 
     async function carregar() {
@@ -55,13 +63,21 @@
         const ent = await API.req('/api/ordens?status=entregue');
         document.getElementById('entregues').replaceChildren(...(ent.length ? ent.slice(0, 15).map(o => el('div', { class: 'lista-item' },
           el('a', { href: 'ordem.html?id=' + o.id }, `#${o.id} · ${[o.modelo, o.placa].filter(Boolean).join(' · ')} · ${o.cliente_nome}`),
-          el('small', {}, 'saiu ' + dataHora(o.saida_em)))) : [el('div', { class: 'vazio' }, 'Nenhum ainda.')]));
+          el('span', { class: 'acoes', style: 'gap:8px' }, o.recebido ? el('span', { class: 'st pronto' }, 'pago') : el('a', { class: 'st alerta', href: 'ordem.html?id=' + o.id + '#receber' }, 'sem pagamento'),
+            el('small', {}, 'saiu ' + dataHora(o.saida_em)),
+            el('button', { class: 'botao sec peq', type: 'button', onclick: () => mover(o, 'pronto') }, 'Voltar para pronto')))) : [el('div', { class: 'vazio' }, 'Nenhum ainda.')]));
       } catch (e) { mostrarMsg(document.getElementById('msg'), e.message); }
     }
 
-    async function mover(id, status) {
-      try { await API.req('/api/ordens/' + id, { metodo: 'PUT', corpo: { status } }); carregar(); }
-      catch (e) { mostrarMsg(document.getElementById('msg'), e.message); }
+    async function mover(o, status) {
+      if (status === o.status) return;
+      if (status === 'cancelado' && !confirm('Cancelar esta entrada?')) { carregar(); return; }
+      try {
+        await API.req('/api/ordens/' + o.id, { metodo: 'PUT', corpo: { status } });
+        // entregou sem receber: abre a tela para lançar o pagamento
+        if (status === 'entregue' && !o.recebido) { location.href = 'ordem.html?id=' + o.id + '#receber'; return; }
+        carregar();
+      } catch (e) { mostrarMsg(document.getElementById('msg'), e.message); }
     }
 
     (async () => {

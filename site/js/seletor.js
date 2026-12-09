@@ -80,7 +80,8 @@ function criarSeletorVeiculo(alvo, { aoMudar = () => {} } = {}) {
     }
     if (!camposNovo.nome.value.trim()) throw new Error('Informe o nome do cliente.');
     // placa repetida: avisa antes de criar o cliente
-    const placa = fvNovo.dados().placa.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+    const dadosNovo = await fvNovo.dados();
+    const placa = dadosNovo.placa.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
     if (placa && !camposNovo.criadoId) {
       const achados = await API.req('/api/clientes?q=' + encodeURIComponent(placa));
       const dono = achados.find(c => c.veiculos.some(v => v.placa === placa));
@@ -91,7 +92,7 @@ function criarSeletorVeiculo(alvo, { aoMudar = () => {} } = {}) {
       const c = await API.req('/api/clientes', { metodo: 'POST', corpo: { nome: camposNovo.nome.value, telefone: camposNovo.telefone.value } });
       camposNovo.criadoId = c.id;
     }
-    const c2 = await API.req('/api/clientes/' + camposNovo.criadoId + '/veiculos', { metodo: 'POST', corpo: fvNovo.dados() });
+    const c2 = await API.req('/api/clientes/' + camposNovo.criadoId + '/veiculos', { metodo: 'POST', corpo: dadosNovo });
     escolher(c2, c2.veiculos[c2.veiculos.length - 1]);
     return { cliente, veiculo };
   }

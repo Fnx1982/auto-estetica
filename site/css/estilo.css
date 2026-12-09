@@ -17,7 +17,7 @@ a { color: #0369A1; }
 
 /* ---------- Layout com menu ---------- */
 .app { display: flex; min-height: 100vh; }
-.menu { width: 250px; flex: none; background: var(--menu); color: #C9CED8; padding: 22px 14px; display: flex; flex-direction: column; gap: 20px; }
+.menu { width: 250px; flex: none; background: var(--menu); color: #C9CED8; padding: 22px 14px; display: flex; flex-direction: column; gap: 20px; position: sticky; top: 0; height: 100vh; overflow-y: auto; box-sizing: border-box; }
 .marca { display: flex; align-items: center; gap: 12px; padding: 0 6px; }
 .marca-logo { width: 42px; height: 42px; border-radius: 10px; background: var(--cor); color: var(--cor-texto); display: flex; align-items: center; justify-content: center; font-weight: 700; font-family: 'Space Grotesk', sans-serif; overflow: hidden; flex: none; }
 .marca-logo img { width: 100%; height: 100%; object-fit: contain; background: #fff; }
@@ -74,7 +74,7 @@ td { padding: 12px 6px; border-top: 1px solid #EEF0F3; vertical-align: middle; }
   .app { flex-direction: column; }
   .topo-mobile { display: flex; align-items: center; justify-content: space-between; background: var(--menu); color: #fff; padding: 12px 16px; }
   .topo-mobile button { background: none; border: 1px solid #2D323C; color: #fff; border-radius: 8px; padding: 8px 12px; font: inherit; }
-  .menu { width: 100%; display: none; }
+  .menu { width: 100%; display: none; position: static; height: auto; }
   .menu.aberto { display: flex; }
   .conteudo { padding: 20px 16px; }
   .grade { grid-template-columns: minmax(0, 1fr); }

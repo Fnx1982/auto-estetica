@@ -19,8 +19,8 @@
         <h2>Equipe</h2>
         <div id="msg-lista" class="msg" style="margin-bottom:12px"></div>
         <div class="tabela">
-          <table style="min-width:560px">
-            <thead><tr><th>Nome</th><th>Usuário</th><th>Acesso</th><th>Situação</th><th></th></tr></thead>
+          <table style="min-width:720px">
+            <thead><tr><th>Nome</th><th>Usuário</th><th>Acesso</th><th>Salário / comissão</th><th>Situação</th><th></th></tr></thead>
             <tbody id="linhas"></tbody>
           </table>
         </div>
@@ -36,6 +36,12 @@
             <span class="dica" id="dica-senha">Mínimo de 8 caracteres</span></label>
           <label>Acesso
             <select name="papel"><option value="colaborador">Colaborador</option><option value="admin">Administrador</option></select></label>
+          <label>Salário mensal (R$)<input name="salario" type="number" min="0" step="0.01" placeholder="0,00"></label>
+          <label>Comissão
+            <span class="acoes" style="gap:8px;flex-wrap:nowrap">
+              <select name="comissao_tipo" style="width:auto"><option value="percentual">% do serviço</option><option value="fixo">R$ por carro</option></select>
+              <input name="comissao_valor" type="number" min="0" step="0.01" placeholder="0" aria-label="Valor da comissão">
+            </span></label>
         </div>
         <div id="msg-form" class="msg" style="margin-top:14px"></div>
         <div class="acoes" style="margin-top:16px">
@@ -63,11 +69,13 @@
           el('td', {}, el('b', {}, u.nome), proprio ? ' (você)' : ''),
           el('td', {}, u.usuario),
           el('td', {}, el('span', { class: 'tag ' + (u.papel === 'admin' ? 'admin' : 'colab') }, u.papel === 'admin' ? 'Administrador' : 'Colaborador')),
+          el('td', {}, moeda(u.salario), el('small', { class: 'dica', style: 'display:block' }, u.comissao_valor ? (u.comissao_tipo === 'fixo' ? moeda(u.comissao_valor) + ' por carro' : u.comissao_valor + '% do serviço') : 'sem comissão')),
           el('td', {}, el('span', { class: 'tag ' + (u.ativo ? 'colab' : 'inativo') }, u.ativo ? 'Ativo' : 'Desativado')),
           el('td', { style: 'text-align:right' },
             el('div', { class: 'acoes', style: 'justify-content:flex-end' },
               el('button', { class: 'botao sec peq', type: 'button', onclick: () => editar(u) }, 'Editar'),
-              proprio ? null : el('button', { class: 'botao sec peq', type: 'button', onclick: () => alternarAtivo(u) }, u.ativo ? 'Desativar' : 'Reativar')))
+              proprio ? null : el('button', { class: 'botao sec peq', type: 'button', onclick: () => alternarAtivo(u) }, u.ativo ? 'Desativar' : 'Reativar'),
+              proprio ? null : el('button', { class: 'botao sec peq', type: 'button', onclick: () => excluir(u) }, 'Excluir')))
         );
       });
       document.getElementById('linhas').replaceChildren(...linhas);
@@ -86,6 +94,9 @@
       form.senha.value = '';
       form.senha.required = false;
       form.papel.value = u.papel;
+      form.salario.value = u.salario || '';
+      form.comissao_tipo.value = u.comissao_tipo || 'percentual';
+      form.comissao_valor.value = u.comissao_valor || '';
       document.getElementById('titulo-form').textContent = 'Editar: ' + u.nome;
       document.getElementById('dica-senha').textContent = 'Deixe em branco para manter a senha atual';
       document.getElementById('cancelar').style.display = '';
@@ -103,6 +114,13 @@
       document.getElementById('cancelar').style.display = 'none';
     }
 
+    async function excluir(u) {
+      if (!confirm(`Excluir ${u.nome}? Ele(a) perde o acesso e sai da lista. O histórico (entradas, pagamentos e comissões) continua no financeiro.`)) return;
+      limparMsg(msgLista);
+      try { desenhar(await API.req('/api/usuarios/' + u.id, { metodo: 'DELETE' })); }
+      catch (e) { mostrarMsg(msgLista, e.message); }
+    }
+
     async function alternarAtivo(u) {
       if (u.ativo && !confirm(`Desativar ${u.nome}? Ele(a) perde o acesso na hora.`)) return;
       limparMsg(msgLista);
@@ -114,7 +132,7 @@
       ev.preventDefault();
       const btn = form.querySelector('button[type=submit]');
       limparMsg(msgForm); btn.disabled = true;
-      const d = { nome: form.nome.value, papel: form.papel.value };
+      const d = { nome: form.nome.value, papel: form.papel.value, salario: form.salario.value || 0, comissao_tipo: form.comissao_tipo.value, comissao_valor: form.comissao_valor.value || 0 };
       if (form.senha.value) d.senha = form.senha.value;
       try {
         if (editandoId) {

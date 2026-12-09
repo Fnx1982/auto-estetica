@@ -32,6 +32,9 @@ export default {
     } catch (e) {
       if (e && e.status) {
         res = json({ erro: e.message }, e.status);
+      } else if (String(e && e.message).includes('no such table') || String(e && e.message).includes('no such column')) {
+        console.error(e);
+        res = json({ erro: 'Banco de dados desatualizado: rode o arquivo banco/schema.sql no Console do D1.' }, 500);
       } else {
         console.error(e);
         res = json({ erro: 'Erro interno no servidor.' }, 500);
@@ -75,6 +78,8 @@ async function rotear(req, env) {
 
   if (p === '/api/usuarios' && m === 'GET') { exigirAdmin(eu); return listarUsuarios(env); }
   if (p === '/api/usuarios' && m === 'POST') { exigirAdmin(eu); return criarUsuario(req, env); }
+  const mx = p.match(/^\/api\/usuarios\/(\d+)$/);
+  if (mx && m === 'DELETE') { exigirAdmin(eu); return excluirUsuario(env, eu, Number(mx[1])); }
   const mu = p.match(/^\/api\/usuarios\/(\d+)$/);
   if (mu && m === 'PUT') { exigirAdmin(eu); return editarUsuario(req, env, eu, Number(mu[1])); }
 
@@ -238,7 +243,7 @@ async function arquivo(p, env) {
 
 // ---------------- Usuários ----------------
 async function listarUsuarios(env) {
-  const r = await env.DB.prepare('SELECT id, nome, usuario, papel, ativo, criado_em FROM usuarios ORDER BY ativo DESC, nome').all();
+  const r = await env.DB.prepare('SELECT id, nome, usuario, papel, ativo, criado_em, salario, comissao_tipo, comissao_valor FROM usuarios WHERE excluido = 0 ORDER BY ativo DESC, nome').all();
   return json(r.results);
 }
 
@@ -248,9 +253,10 @@ async function criarUsuario(req, env) {
   const usuario = validarUsuario(b.usuario);
   validarSenha(b.senha);
   const papel = b.papel === 'admin' ? 'admin' : 'colaborador';
+  const pg = dadosPagamento(b);
   try {
-    await env.DB.prepare('INSERT INTO usuarios (nome, usuario, senha_hash, papel) VALUES (?, ?, ?, ?)')
-      .bind(nome, usuario, await gerarHash(b.senha), papel).run();
+    await env.DB.prepare('INSERT INTO usuarios (nome, usuario, senha_hash, papel, salario, comissao_tipo, comissao_valor) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .bind(nome, usuario, await gerarHash(b.senha), papel, pg.salario, pg.comissao_tipo, pg.comissao_valor).run();
   } catch (e) {
     if (String(e.message).includes('UNIQUE')) throw erro(409, 'Já existe alguém com esse usuário.');
     throw e;
@@ -283,12 +289,36 @@ async function editarUsuario(req, env, eu, id) {
     sets.push('senha_hash = ?'); vals.push(await gerarHash(b.senha));
     derrubarSessoes = !proprio;
   }
+  if ('salario' in b || 'comissao_tipo' in b || 'comissao_valor' in b) {
+    const pg = dadosPagamento({ ...alvo, ...b });
+    sets.push('salario = ?', 'comissao_tipo = ?', 'comissao_valor = ?'); vals.push(pg.salario, pg.comissao_tipo, pg.comissao_valor);
+  }
   if (!sets.length) throw erro(400, 'Nada para salvar.');
 
   const ops = [env.DB.prepare(`UPDATE usuarios SET ${sets.join(', ')} WHERE id = ?`).bind(...vals, id)];
   if (derrubarSessoes) ops.push(env.DB.prepare('DELETE FROM sessoes WHERE usuario_id = ?').bind(id));
   if (b.senha) ops.push(env.DB.prepare('DELETE FROM tentativas_login WHERE usuario = ?').bind(alvo.usuario));
   await env.DB.batch(ops);
+  return listarUsuarios(env);
+}
+
+function dadosPagamento(b) {
+  const salario = Number(b.salario || 0), valor = Number(b.comissao_valor || 0);
+  if (!Number.isFinite(salario) || salario < 0 || salario > 1e6) throw erro(400, 'Salário inválido.');
+  const tipo = b.comissao_tipo === 'fixo' ? 'fixo' : 'percentual';
+  if (!Number.isFinite(valor) || valor < 0 || (tipo === 'percentual' && valor > 100) || valor > 1e5) throw erro(400, 'Comissão inválida.');
+  return { salario: r2(salario), comissao_tipo: tipo, comissao_valor: r2(valor) };
+}
+
+// Excluir colaborador: some da lista e perde o acesso, mas o histórico (entradas, comissões) continua com o nome dele
+async function excluirUsuario(env, eu, id) {
+  if (id === eu.id) throw erro(400, 'Você não pode excluir o seu próprio usuário.');
+  const u = await env.DB.prepare('SELECT usuario FROM usuarios WHERE id = ? AND excluido = 0').bind(id).first();
+  if (!u) throw erro(404, 'Usuário não encontrado.');
+  await env.DB.batch([
+    env.DB.prepare("UPDATE usuarios SET excluido = 1, ativo = 0, usuario = ? WHERE id = ?").bind(`${u.usuario}#excluido${id}`, id),
+    env.DB.prepare('DELETE FROM sessoes WHERE usuario_id = ?').bind(id)
+  ]);
   return listarUsuarios(env);
 }
 
@@ -312,7 +342,7 @@ async function rotasGestao(req, env, eu, p, m) {
 
   // Colaboradores (lista simples para selects)
   if (p === '/api/colaboradores' && m === 'GET') {
-    const r = await env.DB.prepare('SELECT id, nome FROM usuarios WHERE ativo = 1 ORDER BY nome').all();
+    const r = await env.DB.prepare('SELECT id, nome FROM usuarios WHERE ativo = 1 AND excluido = 0 ORDER BY nome').all();
     return json(r.results);
   }
 
@@ -320,20 +350,24 @@ async function rotasGestao(req, env, eu, p, m) {
   if (p === '/api/clientes' && m === 'GET') return listarClientes(env, new URL(req.url).searchParams.get('q') || '');
   if (p === '/api/clientes' && m === 'POST') return salvarCliente(req, env, null);
   if ((x = p.match(/^\/api\/clientes\/(\d+)$/))) {
+    if (m === 'DELETE') { exigirAdmin(eu); return excluirCliente(env, Number(x[1])); }
     if (m === 'GET') return detalheCliente(env, Number(x[1]));
     if (m === 'PUT') return salvarCliente(req, env, Number(x[1]));
   }
   if ((x = p.match(/^\/api\/clientes\/(\d+)\/veiculos$/)) && m === 'POST') return salvarVeiculo(req, env, Number(x[1]), null);
   if ((x = p.match(/^\/api\/veiculos\/(\d+)$/)) && m === 'PUT') return salvarVeiculo(req, env, null, Number(x[1]));
+  if ((x = p.match(/^\/api\/veiculos\/(\d+)$/)) && m === 'DELETE') { exigirAdmin(eu); return excluirVeiculo(env, Number(x[1])); }
 
   // Ordens (entrada de veículo / pátio)
   if (p === '/api/ordens' && m === 'GET') return listarOrdens(env, new URL(req.url).searchParams.get('status') || 'abertas');
   if (p === '/api/ordens' && m === 'POST') return criarOrdem(req, env, eu);
   if ((x = p.match(/^\/api\/ordens\/(\d+)$/))) {
+    if (m === 'DELETE') { exigirAdmin(eu); return excluirOrdem(env, Number(x[1])); }
     if (m === 'GET') return json(await detalheOrdem(env, Number(x[1])));
     if (m === 'PUT') return editarOrdem(req, env, Number(x[1]));
   }
   if ((x = p.match(/^\/api\/ordens\/(\d+)\/avarias$/)) && m === 'POST') return criarAvaria(req, env, Number(x[1]));
+  if ((x = p.match(/^\/api\/ordens\/(\d+)\/receber$/)) && m === 'POST') return receberOrdem(req, env, eu, Number(x[1]));
   if ((x = p.match(/^\/api\/avarias\/(\d+)$/)) && m === 'DELETE') return excluirAvaria(env, Number(x[1]));
   if ((x = p.match(/^\/api\/avarias\/(\d+)\/fotos$/)) && m === 'POST') return enviarFoto(req, env, Number(x[1]));
   if ((x = p.match(/^\/api\/fotos\/(\d+)$/))) {
@@ -347,6 +381,7 @@ async function rotasGestao(req, env, eu, p, m) {
   if (p === '/api/orcamentos' && m === 'POST') return criarOrcamento(req, env, eu);
   if ((x = p.match(/^\/api\/orcamentos\/(\d+)$/))) {
     if (m === 'GET') return json(await detalheOrcamento(env, 'o.id = ?', Number(x[1])));
+    if (m === 'PUT') return editarOrcamento(req, env, eu, Number(x[1]));
     if (m === 'DELETE') return excluirOrcamento(env, Number(x[1]));
   }
   if ((x = p.match(/^\/api\/orcamentos\/(\d+)\/enviado$/)) && m === 'POST') {
@@ -361,7 +396,13 @@ async function rotasGestao(req, env, eu, p, m) {
   if ((x = p.match(/^\/api\/produtos\/(\d+)\/movimentos$/)) && m === 'POST') return movimentarEstoque(req, env, eu, Number(x[1]));
 
   // Painel
-  if (p === '/api/painel' && m === 'GET') return painel(env);
+  if (p === '/api/painel' && m === 'GET') return painel(env, eu);
+
+  // Financeiro (só administrador)
+  if (p === '/api/financeiro' && m === 'GET') { exigirAdmin(eu); return financeiro(env, new URL(req.url).searchParams.get('mes') || hojeSP().data.slice(0, 7)); }
+  if (p === '/api/lancamentos' && m === 'POST') { exigirAdmin(eu); return criarLancamento(req, env, eu); }
+  if ((x = p.match(/^\/api\/lancamentos\/(\d+)$/)) && m === 'DELETE') { exigirAdmin(eu); return excluirLancamento(env, Number(x[1])); }
+  if (p === '/api/financeiro/pagar' && m === 'POST') { exigirAdmin(eu); return pagarColaborador(req, env, eu); }
 
   return null;
 }
@@ -539,7 +580,8 @@ async function salvarVeiculo(req, env, clienteId, id) {
 // ---------------- Ordens / pátio ----------------
 const SQL_ORDEM = `SELECT o.*, c.nome AS cliente_nome, c.telefone AS cliente_telefone,
   v.marca, v.modelo, v.ano, v.placa, v.cor, v.porte, v.carroceria, u.nome AS colaborador_nome,
-  (SELECT COUNT(*) FROM avarias a WHERE a.ordem_id = o.id) AS qtd_avarias
+  (SELECT COUNT(*) FROM avarias a WHERE a.ordem_id = o.id) AS qtd_avarias,
+  (SELECT COALESCE(SUM(l.valor), 0) FROM lancamentos l WHERE l.ordem_id = o.id AND l.tipo = 'entrada') AS recebido
   FROM ordens o JOIN clientes c ON c.id = o.cliente_id JOIN veiculos v ON v.id = o.veiculo_id
   LEFT JOIN usuarios u ON u.id = o.colaborador_id`;
 
@@ -563,8 +605,12 @@ async function detalheOrdem(env, id) {
     'SELECT f.id, f.avaria_id FROM fotos f JOIN avarias a ON a.id = f.avaria_id WHERE a.ordem_id = ? ORDER BY f.id'
   ).bind(id).all();
   const orc = await env.DB.prepare('SELECT id, status, total, criado_em FROM orcamentos WHERE ordem_id = ? ORDER BY id DESC').bind(id).all();
+  const pag = await env.DB.prepare("SELECT id, valor, forma_pagamento, data, descricao FROM lancamentos WHERE ordem_id = ? AND tipo = 'entrada' ORDER BY id").bind(id).all();
+  const aprovado = orc.results.find(x => x.status === 'aprovado');
   return {
     ...o,
+    pagamentos: pag.results,
+    valor_sugerido: aprovado ? aprovado.total : (orc.results[0] ? orc.results[0].total : null),
     avarias: av.results.map(a => ({ ...a, fotos: fotos.results.filter(f => f.avaria_id === a.id).map(f => f.id) })),
     orcamentos: orc.results
   };
@@ -681,8 +727,10 @@ const r2 = (v) => Math.round(v * 100) / 100;
 
 async function calcularOrcamento(env, eu, b) {
   const cfg = await lerConfig(env);
-  const ids = [...new Set((Array.isArray(b.servicos) ? b.servicos : []).map(Number).filter(Boolean))].slice(0, 30);
-  if (!ids.length) throw erro(400, 'Escolha pelo menos um serviço.');
+  // itens: { servico_id, preco?, justificativa? } ou avulso { nome, preco, justificativa? }
+  let entrada = Array.isArray(b.itens) ? b.itens : (Array.isArray(b.servicos) ? b.servicos.map(id => ({ servico_id: id })) : []);
+  entrada = entrada.slice(0, 40);
+  if (!entrada.length) throw erro(400, 'Adicione pelo menos um serviço ou um item avulso.');
   const porte = ['P', 'M', 'G'].includes(b.porte) ? b.porte : 'M';
   const forma = FORMAS_PAGAMENTO.includes(b.forma_pagamento) ? b.forma_pagamento : 'pix';
   const extraPct = Math.max(0, Number(b.desconto_extra_pct) || 0);
@@ -690,29 +738,55 @@ async function calcularOrcamento(env, eu, b) {
   if (eu.papel !== 'admin' && extraPct > cfg.desconto_max_colab) {
     throw erro(403, `Colaborador pode dar no máximo ${cfg.desconto_max_colab}% de desconto extra.`);
   }
-  const rows = (await env.DB.prepare(`SELECT * FROM servicos WHERE ativo = 1 AND id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all()).results;
-  if (rows.length !== ids.length) throw erro(400, 'Algum serviço escolhido não existe ou está desativado.');
+  const ids = [...new Set(entrada.map(i => Number(i.servico_id)).filter(Boolean))];
+  const rows = ids.length
+    ? (await env.DB.prepare(`SELECT * FROM servicos WHERE ativo = 1 AND id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all()).results
+    : [];
   const hoje = hojeSP();
-  const itens = ids.map(id => {
-    const s = rows.find(r => r.id === id);
-    const cheio = s['preco_' + porte.toLowerCase()];
-    const promo = promoHoje(s, hoje);
-    return {
-      servico_id: s.id, nome: s.nome, preco_cheio: cheio, promo: promo ? 1 : 0,
-      promo_rotulo: promo ? (s.promo_rotulo || 'Promoção') : null,
-      preco_final: promo ? r2(cheio * (1 - s.promo_percentual / 100)) : cheio
-    };
+  const itens = entrada.map(it => {
+    let base;
+    if (it.servico_id) {
+      const s = rows.find(r => r.id === Number(it.servico_id));
+      if (!s) throw erro(400, 'Algum serviço escolhido não existe ou está desativado.');
+      const cheio = s['preco_' + porte.toLowerCase()];
+      const promo = promoHoje(s, hoje);
+      base = { servico_id: s.id, nome: s.nome, preco_cheio: cheio, promo: promo ? 1 : 0, promo_rotulo: promo ? (s.promo_rotulo || 'Promoção') : null,
+        preco_tabela: promo ? r2(cheio * (1 - s.promo_percentual / 100)) : cheio };
+    } else {
+      const nome = texto(it.nome, 80, 'Descrição do item avulso');
+      const v = r2(Number(it.preco));
+      if (!Number.isFinite(v) || v < 0 || v > 1e6) throw erro(400, `Valor inválido em "${nome}".`);
+      base = { servico_id: null, nome, preco_cheio: v, promo: 0, promo_rotulo: null, preco_tabela: v, avulso: true };
+    }
+    let final = base.preco_tabela, justificativa = null;
+    const temPreco = !base.avulso && it.preco !== undefined && it.preco !== null && it.preco !== '';
+    if (temPreco) {
+      const v = r2(Number(it.preco));
+      if (!Number.isFinite(v) || v < 0 || v > 1e6) throw erro(400, `Preço inválido em "${base.nome}".`);
+      if (Math.abs(v - base.preco_tabela) >= 0.005) {
+        justificativa = String(it.justificativa || '').trim().slice(0, 200);
+        if (justificativa.length < 3) throw erro(400, `Escreva a justificativa da mudança de preço em "${base.nome}".`);
+        const minimo = base.preco_tabela * (1 - cfg.desconto_max_colab / 100);
+        if (eu.papel !== 'admin' && v < minimo - 0.005) {
+          throw erro(403, `Colaborador pode reduzir no máximo ${cfg.desconto_max_colab}% em "${base.nome}". Peça para o administrador.`);
+        }
+        final = v;
+      }
+    }
+    if (base.avulso) justificativa = String(it.justificativa || '').trim().slice(0, 200) || null;
+    return { ...base, preco_final: final, ajustado: Math.abs(final - base.preco_tabela) >= 0.005, justificativa };
   });
   const pagPct = cfg['desconto_' + forma] || 0;
   const subtotal = r2(itens.reduce((a, i) => a + i.preco_cheio, 0));
-  const descPromo = r2(itens.reduce((a, i) => a + (i.preco_cheio - i.preco_final), 0));
+  const descPromo = r2(itens.reduce((a, i) => a + (i.preco_cheio - i.preco_tabela), 0));
+  const ajuste = r2(itens.reduce((a, i) => a + (i.preco_tabela - i.preco_final), 0)); // positivo = desconto, negativo = acréscimo
   const basePag = itens.filter(i => !i.promo || cfg.promo_acumula).reduce((a, i) => a + i.preco_final, 0);
   const descPag = r2(basePag * pagPct / 100);
-  const apos = subtotal - descPromo - descPag;
+  const apos = subtotal - descPromo - ajuste - descPag;
   const descExtra = r2(apos * extraPct / 100);
   return {
     itens, porte, forma_pagamento: forma, desconto_pagamento_pct: pagPct,
-    subtotal, desconto_promo: descPromo, desconto_pagamento: descPag,
+    subtotal, desconto_promo: descPromo, ajuste, desconto_pagamento: descPag,
     desconto_extra_pct: extraPct, desconto_extra: descExtra, total: r2(apos - descExtra),
     validade: hojeSP(cfg.validade_dias).data
   };
@@ -720,6 +794,12 @@ async function calcularOrcamento(env, eu, b) {
 
 async function simularOrcamento(req, env, eu) {
   return json(await calcularOrcamento(env, eu, await corpo(req)));
+}
+
+function inserirItens(env, id, itens) {
+  return itens.map(i =>
+    env.DB.prepare('INSERT INTO orcamento_itens (orcamento_id, servico_id, nome, preco_cheio, preco_tabela, preco_final, promo, justificativa) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(id, i.servico_id, i.nome, i.preco_cheio, i.preco_tabela, i.preco_final, i.promo, i.justificativa));
 }
 
 async function criarOrcamento(req, env, eu) {
@@ -741,11 +821,25 @@ async function criarOrcamento(req, env, eu) {
   ).bind(token, v.cliente_id, v.id, ordemId, c.porte, c.forma_pagamento, c.subtotal, c.desconto_promo,
     c.desconto_pagamento, c.desconto_extra_pct, c.desconto_extra, c.total, c.validade, eu.id).run();
   const id = r.meta.last_row_id;
-  await env.DB.batch(c.itens.map(i =>
-    env.DB.prepare('INSERT INTO orcamento_itens (orcamento_id, servico_id, nome, preco_cheio, preco_final, promo) VALUES (?, ?, ?, ?, ?, ?)')
-      .bind(id, i.servico_id, i.nome, i.preco_cheio, i.preco_final, i.promo)
-  ));
+  await env.DB.batch(inserirItens(env, id, c.itens));
   return json(await detalheOrcamento(env, 'o.id = ?', id), 201);
+}
+
+// Editar orçamento ainda não respondido: troca os itens e recalcula (o link do cliente continua o mesmo)
+async function editarOrcamento(req, env, eu, id) {
+  const b = await corpo(req);
+  const atual = await env.DB.prepare('SELECT o.*, v.porte AS porte_veiculo FROM orcamentos o JOIN veiculos v ON v.id = o.veiculo_id WHERE o.id = ?').bind(id).first();
+  if (!atual) throw erro(404, 'Orçamento não encontrado.');
+  if (atual.status === 'aprovado' || atual.status === 'recusado') throw erro(400, 'Orçamento já respondido pelo cliente não pode ser alterado. Crie um novo.');
+  const c = await calcularOrcamento(env, eu, { ...b, porte: atual.porte_veiculo });
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE orcamentos SET porte = ?, forma_pagamento = ?, subtotal = ?, desconto_promo = ?, desconto_pagamento = ?,
+      desconto_extra_pct = ?, desconto_extra = ?, total = ?, validade = ? WHERE id = ?`)
+      .bind(c.porte, c.forma_pagamento, c.subtotal, c.desconto_promo, c.desconto_pagamento, c.desconto_extra_pct, c.desconto_extra, c.total, c.validade, id),
+    env.DB.prepare('DELETE FROM orcamento_itens WHERE orcamento_id = ?').bind(id),
+    ...inserirItens(env, id, c.itens)
+  ]);
+  return json(await detalheOrcamento(env, 'o.id = ?', id));
 }
 
 async function detalheOrcamento(env, onde, valor) {
@@ -754,8 +848,9 @@ async function detalheOrcamento(env, onde, valor) {
      FROM orcamentos o JOIN clientes c ON c.id = o.cliente_id JOIN veiculos v ON v.id = o.veiculo_id WHERE ${onde}`
   ).bind(valor).first();
   if (!o) throw erro(404, 'Orçamento não encontrado.');
-  const itens = await env.DB.prepare('SELECT nome, preco_cheio, preco_final, promo FROM orcamento_itens WHERE orcamento_id = ? ORDER BY id').bind(o.id).all();
-  o.itens = itens.results;
+  const itens = await env.DB.prepare('SELECT servico_id, nome, preco_cheio, preco_tabela, preco_final, promo, justificativa FROM orcamento_itens WHERE orcamento_id = ? ORDER BY id').bind(o.id).all();
+  o.itens = itens.results.map(i => ({ ...i, preco_tabela: i.preco_tabela ?? i.preco_final, avulso: !i.servico_id }));
+  o.ajuste = r2(o.itens.reduce((a, i) => a + ((i.preco_tabela ?? i.preco_final) - i.preco_final), 0));
   o.vencido = o.validade < hojeSP().data;
   return o;
 }
@@ -795,7 +890,8 @@ async function orcamentoPublico(env, token) {
       numero: o.id, status: o.status, vencido: o.vencido, validade: o.validade, criado_em: o.criado_em,
       cliente: String(o.cliente_nome).split(' ')[0],
       veiculo: [o.marca, o.modelo, o.ano].filter(Boolean).join(' '), placa: o.placa,
-      forma_pagamento: o.forma_pagamento, itens: o.itens, subtotal: o.subtotal, desconto_promo: o.desconto_promo,
+      forma_pagamento: o.forma_pagamento, itens: o.itens.map(i => ({ nome: i.nome, preco_cheio: i.preco_cheio, preco_final: i.preco_final, promo: i.promo })),
+      subtotal: o.subtotal, desconto_promo: o.desconto_promo, ajuste: o.ajuste,
       desconto_pagamento: o.desconto_pagamento, desconto_extra: o.desconto_extra, total: o.total
     },
     avarias
@@ -870,17 +966,171 @@ async function movimentarEstoque(req, env, eu, id) {
 }
 
 // ---------------- Painel ----------------
-async function painel(env) {
-  const [st, orc, comp] = await env.DB.batch([
+async function painel(env, eu) {
+  const hoje = hojeSP().data;
+  const [st, orc, comp, caixa] = await env.DB.batch([
     env.DB.prepare("SELECT status, COUNT(*) AS n FROM ordens WHERE status IN ('fila','execucao','pronto') GROUP BY status"),
-    env.DB.prepare("SELECT COUNT(*) AS n FROM orcamentos WHERE status = 'enviado' AND validade >= ?").bind(hojeSP().data),
-    env.DB.prepare('SELECT nome, quantidade, minimo, unidade FROM produtos WHERE ativo = 1 AND quantidade <= minimo ORDER BY nome')
+    env.DB.prepare("SELECT COUNT(*) AS n FROM orcamentos WHERE status = 'enviado' AND validade >= ?").bind(hoje),
+    env.DB.prepare('SELECT nome, quantidade, minimo, unidade FROM produtos WHERE ativo = 1 AND quantidade <= minimo ORDER BY nome'),
+    env.DB.prepare("SELECT tipo, COALESCE(SUM(valor), 0) AS total FROM lancamentos WHERE data = ? GROUP BY tipo").bind(hoje)
   ]);
   const por = Object.fromEntries(st.results.map(r => [r.status, r.n]));
+  const cx = Object.fromEntries(caixa.results.map(r => [r.tipo, r.total]));
   return json({
     fila: por.fila || 0, execucao: por.execucao || 0, pronto: por.pronto || 0,
-    orcamentos_aguardando: orc.results[0].n, comprar: comp.results
+    orcamentos_aguardando: orc.results[0].n, comprar: comp.results,
+    caixa_hoje: eu.papel === 'admin' ? { entradas: cx.entrada || 0, saidas: cx.saida || 0 } : null
   });
+}
+
+// ---------------- Exclusões (só sem histórico) ----------------
+async function excluirCliente(env, id) {
+  const [o, q] = await env.DB.batch([
+    env.DB.prepare('SELECT COUNT(*) AS n FROM ordens WHERE cliente_id = ?').bind(id),
+    env.DB.prepare('SELECT COUNT(*) AS n FROM orcamentos WHERE cliente_id = ?').bind(id)
+  ]);
+  if (o.results[0].n || q.results[0].n) throw erro(409, 'Este cliente tem entradas ou orçamentos registrados e não pode ser excluído. Você pode editar os dados dele.');
+  const r = await env.DB.batch([
+    env.DB.prepare('DELETE FROM veiculos WHERE cliente_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM clientes WHERE id = ?').bind(id)
+  ]);
+  if (!r[1].meta.changes) throw erro(404, 'Cliente não encontrado.');
+  return json({ ok: true });
+}
+
+async function excluirVeiculo(env, id) {
+  const v = await env.DB.prepare('SELECT cliente_id FROM veiculos WHERE id = ?').bind(id).first();
+  if (!v) throw erro(404, 'Veículo não encontrado.');
+  const [o, q] = await env.DB.batch([
+    env.DB.prepare('SELECT COUNT(*) AS n FROM ordens WHERE veiculo_id = ?').bind(id),
+    env.DB.prepare('SELECT COUNT(*) AS n FROM orcamentos WHERE veiculo_id = ?').bind(id)
+  ]);
+  if (o.results[0].n || q.results[0].n) throw erro(409, 'Este veículo tem entradas ou orçamentos registrados e não pode ser excluído. Você pode editar os dados dele.');
+  await env.DB.prepare('DELETE FROM veiculos WHERE id = ?').bind(id).run();
+  return detalheCliente(env, v.cliente_id);
+}
+
+async function excluirOrdem(env, id) {
+  const pagos = await env.DB.prepare('SELECT COUNT(*) AS n FROM lancamentos WHERE ordem_id = ?').bind(id).first();
+  if (pagos.n) throw erro(409, 'Esta entrada já tem pagamento lançado no financeiro. Exclua o lançamento primeiro, ou marque a entrada como cancelada.');
+  const fotos = await env.DB.prepare('SELECT f.arquivo_key FROM fotos f JOIN avarias a ON a.id = f.avaria_id WHERE a.ordem_id = ?').bind(id).all();
+  if (env.ARQUIVOS) for (const f of fotos.results) await env.ARQUIVOS.delete(f.arquivo_key);
+  const r = await env.DB.batch([
+    env.DB.prepare('DELETE FROM fotos WHERE avaria_id IN (SELECT id FROM avarias WHERE ordem_id = ?)').bind(id),
+    env.DB.prepare('DELETE FROM avarias WHERE ordem_id = ?').bind(id),
+    env.DB.prepare('UPDATE orcamentos SET ordem_id = NULL WHERE ordem_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM ordens WHERE id = ?').bind(id)
+  ]);
+  if (!r[3].meta.changes) throw erro(404, 'Entrada não encontrada.');
+  return json({ ok: true });
+}
+
+// ---------------- Financeiro ----------------
+const CATEGORIAS = {
+  entrada: { servico: 'Serviços', venda: 'Venda de produtos', outros_entrada: 'Outras entradas' },
+  saida: { salario: 'Salários', comissao: 'Comissões', produtos: 'Compra de produtos', manutencao: 'Manutenção / equipamentos',
+    aluguel: 'Aluguel', contas: 'Água, luz, internet', impostos: 'Impostos e taxas', quebra: 'Quebra / dano', marketing: 'Marketing',
+    retirada: 'Retirada do dono', outros_saida: 'Outras saídas' }
+};
+
+function validarData(v) {
+  const d = String(v || '').trim() || hojeSP().data;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) throw erro(400, 'Data inválida.');
+  return d;
+}
+
+async function receberOrdem(req, env, eu, id) {
+  const b = await corpo(req);
+  const o = await detalheOrdem(env, id);
+  const valor = r2(Number(b.valor));
+  if (!Number.isFinite(valor) || valor <= 0 || valor > 1e6) throw erro(400, 'Informe o valor recebido.');
+  if (o.pagamentos.length && !b.complemento) throw erro(409, `Esta entrada já tem ${moedaTxt(o.recebido)} recebido. Para lançar outro valor, marque "valor complementar".`);
+  const forma = FORMAS_PAGAMENTO.includes(b.forma_pagamento) ? b.forma_pagamento : 'pix';
+  const aprovado = await env.DB.prepare("SELECT id FROM orcamentos WHERE ordem_id = ? AND status = 'aprovado' ORDER BY id DESC").bind(id).first();
+  await env.DB.prepare(`INSERT INTO lancamentos (tipo, categoria, descricao, valor, data, forma_pagamento, colaborador_id, ordem_id, orcamento_id, criado_por)
+    VALUES ('entrada', 'servico', ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(`Entrada #${id} · ${[o.modelo, o.placa].filter(Boolean).join(' · ')} · ${o.cliente_nome}`, valor, validarData(b.data), forma, o.colaborador_id, id, aprovado ? aprovado.id : null, eu.id).run();
+  return json(await detalheOrdem(env, id));
+}
+
+function moedaTxt(v) { return 'R$ ' + Number(v || 0).toFixed(2).replace('.', ','); }
+
+async function criarLancamento(req, env, eu) {
+  const b = await corpo(req);
+  const tipo = b.tipo === 'entrada' ? 'entrada' : 'saida';
+  if (!CATEGORIAS[tipo][b.categoria]) throw erro(400, 'Escolha a categoria.');
+  const valor = r2(Number(b.valor));
+  if (!Number.isFinite(valor) || valor <= 0 || valor > 1e7) throw erro(400, 'Informe um valor maior que zero.');
+  const descricao = String(b.descricao || '').trim().slice(0, 200);
+  if (descricao.length < 3) throw erro(400, 'Escreva uma descrição (ex.: conta de luz de novembro).');
+  await env.DB.prepare(`INSERT INTO lancamentos (tipo, categoria, descricao, valor, data, forma_pagamento, colaborador_id, referencia, criado_por)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(tipo, b.categoria, descricao, valor, validarData(b.data), FORMAS_PAGAMENTO.includes(b.forma_pagamento) ? b.forma_pagamento : null,
+      b.colaborador_id ? Number(b.colaborador_id) : null, String(b.referencia || '').slice(0, 7) || null, eu.id).run();
+  return json({ ok: true }, 201);
+}
+
+async function excluirLancamento(env, id) {
+  const r = await env.DB.prepare('DELETE FROM lancamentos WHERE id = ?').bind(id).run();
+  if (!r.meta.changes) throw erro(404, 'Lançamento não encontrado.');
+  return json({ ok: true });
+}
+
+async function equipeDoMes(env, mes) {
+  const inicio = mes + '-01', fim = mes + '-31';
+  const [us, fat, pagos] = await env.DB.batch([
+    env.DB.prepare('SELECT id, nome, salario, comissao_tipo, comissao_valor, excluido, ativo FROM usuarios ORDER BY nome'),
+    env.DB.prepare(`SELECT colaborador_id, COUNT(DISTINCT ordem_id) AS carros, COALESCE(SUM(valor), 0) AS faturado
+      FROM lancamentos WHERE tipo = 'entrada' AND categoria = 'servico' AND data BETWEEN ? AND ? AND colaborador_id IS NOT NULL GROUP BY colaborador_id`).bind(inicio, fim),
+    env.DB.prepare(`SELECT colaborador_id, categoria, COALESCE(SUM(valor), 0) AS pago FROM lancamentos
+      WHERE tipo = 'saida' AND categoria IN ('salario', 'comissao') AND referencia = ? GROUP BY colaborador_id, categoria`).bind(mes)
+  ]);
+  return us.results.map(u => {
+    const f = fat.results.find(x => x.colaborador_id === u.id) || { carros: 0, faturado: 0 };
+    const pagoCom = (pagos.results.find(x => x.colaborador_id === u.id && x.categoria === 'comissao') || {}).pago || 0;
+    const pagoSal = (pagos.results.find(x => x.colaborador_id === u.id && x.categoria === 'salario') || {}).pago || 0;
+    const comissao = r2(u.comissao_tipo === 'fixo' ? f.carros * u.comissao_valor : f.faturado * u.comissao_valor / 100);
+    return { id: u.id, nome: u.nome, excluido: !!u.excluido, ativo: !!u.ativo, salario: u.salario, comissao_tipo: u.comissao_tipo, comissao_valor: u.comissao_valor,
+      carros: f.carros, faturado: r2(f.faturado), comissao_devida: comissao, comissao_paga: r2(pagoCom), salario_pago: r2(pagoSal) };
+  }).filter(u => !u.excluido || u.carros || u.comissao_paga || u.salario_pago);
+}
+
+async function financeiro(env, mes) {
+  if (!/^\d{4}-\d{2}$/.test(mes)) throw erro(400, 'Mês inválido.');
+  const inicio = mes + '-01', fim = mes + '-31';
+  const lanc = await env.DB.prepare(`SELECT l.*, u.nome AS colaborador_nome FROM lancamentos l LEFT JOIN usuarios u ON u.id = l.colaborador_id
+    WHERE l.data BETWEEN ? AND ? ORDER BY l.data DESC, l.id DESC`).bind(inicio, fim).all();
+  const entradas = r2(lanc.results.filter(l => l.tipo === 'entrada').reduce((a, l) => a + l.valor, 0));
+  const saidas = r2(lanc.results.filter(l => l.tipo === 'saida').reduce((a, l) => a + l.valor, 0));
+  const porCategoria = {};
+  for (const l of lanc.results) {
+    const k = l.tipo + ':' + l.categoria;
+    porCategoria[k] = r2((porCategoria[k] || 0) + l.valor);
+  }
+  return json({
+    mes, categorias: CATEGORIAS, lancamentos: lanc.results,
+    totais: { entradas, saidas, resultado: r2(entradas - saidas) },
+    por_categoria: Object.entries(porCategoria).map(([k, total]) => { const [tipo, categoria] = k.split(':'); return { tipo, categoria, nome: CATEGORIAS[tipo][categoria] || categoria, total }; })
+      .sort((a, b) => b.total - a.total),
+    equipe: await equipeDoMes(env, mes)
+  });
+}
+
+async function pagarColaborador(req, env, eu) {
+  const b = await corpo(req);
+  const mes = String(b.mes || '');
+  if (!/^\d{4}-\d{2}$/.test(mes)) throw erro(400, 'Mês inválido.');
+  const tipo = b.tipo === 'salario' ? 'salario' : 'comissao';
+  const u = (await equipeDoMes(env, mes)).find(x => x.id === Number(b.colaborador_id));
+  if (!u) throw erro(404, 'Colaborador não encontrado.');
+  const falta = tipo === 'salario' ? r2(u.salario - u.salario_pago) : r2(u.comissao_devida - u.comissao_paga);
+  const valor = b.valor !== undefined && b.valor !== '' ? r2(Number(b.valor)) : falta;
+  if (!Number.isFinite(valor) || valor <= 0) throw erro(400, tipo === 'salario' ? 'Nada a pagar de salário (cadastre o salário em Colaboradores).' : 'Nada a pagar de comissão neste mês.');
+  const [ano, m] = mes.split('-');
+  await env.DB.prepare(`INSERT INTO lancamentos (tipo, categoria, descricao, valor, data, colaborador_id, referencia, criado_por)
+    VALUES ('saida', ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(tipo, `${tipo === 'salario' ? 'Salário' : 'Comissão'} ${m}/${ano} · ${u.nome}`, valor, hojeSP().data, u.id, mes, eu.id).run();
+  return financeiro(env, mes);
 }
 
 // ---------------- Senhas e tokens ----------------

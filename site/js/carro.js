@@ -224,18 +224,24 @@ function criarMapaCarro(alvo, { carroceria = 'sedan', aoClicar = () => {} } = {}
   let tipo = PERFIL[carroceria] ? carroceria : 'sedan';
   let vistaIdx = 1; // começa na lateral esquerda
   let estado = { marcadas: new Set(), selecionada: null };
+  const tem3D = typeof criarCarro3D === 'function' && webglDisponivel();
+  let modo = tem3D ? '3d' : 'vistas';
+  let inst3D = null, carregando3D = false;
 
   const area = el('div', { style: 'min-height:260px;display:flex;align-items:center;justify-content:center' });
+  const area3D = el('div', { style: 'width:100%;display:none' });
   const titulo = el('b', { style: 'min-width:150px;text-align:center' });
+  const modos = el('div', { class: 'chips', style: 'justify-content:center' });
   const pontos = el('div', { class: 'chips', style: 'justify-content:center;gap:6px' });
   const extras = el('div', { class: 'chips', style: 'justify-content:center' });
+  const ajuda = el('div', { class: 'dica', style: 'text-align:center' });
   const girar = (d) => { vistaIdx = (vistaIdx + d + VISTAS.length) % VISTAS.length; render(); };
   const controles = el('div', { class: 'acoes', style: 'justify-content:center;gap:10px' },
     el('button', { type: 'button', class: 'botao sec peq', 'aria-label': 'Girar para a esquerda', onclick: () => girar(-1) }, '⟲ Girar'),
     titulo,
     el('button', { type: 'button', class: 'botao sec peq', 'aria-label': 'Girar para a direita', onclick: () => girar(1) }, 'Girar ⟳'));
 
-  // arrastar para o lado também gira
+  // arrastar para o lado também gira (vistas 2D)
   let inicioX = null;
   area.addEventListener('pointerdown', (e) => { inicioX = e.clientX; });
   area.addEventListener('pointerup', (e) => {
@@ -244,25 +250,56 @@ function criarMapaCarro(alvo, { carroceria = 'sedan', aoClicar = () => {} } = {}
   });
 
   alvo.replaceChildren(el('div', { style: 'display:flex;flex-direction:column;gap:12px;width:100%' },
-    controles, pontos, area,
+    modos, controles, pontos, area, area3D, ajuda,
     el('div', { class: 'dica', style: 'text-align:center' }, 'Interior e outros'), extras));
 
+  async function garantir3D() {
+    if (inst3D || carregando3D) return;
+    carregando3D = true;
+    area3D.replaceChildren(el('div', { class: 'vazio', style: 'text-align:center' }, 'Carregando o carro 3D...'));
+    try {
+      inst3D = await criarCarro3D(area3D, { carroceria: tipo, aoClicar });
+      inst3D.desenhar(estado);
+    } catch (e) {
+      console.error(e);
+      modo = 'vistas';
+      ajuda.textContent = 'O 3D não abriu neste aparelho. Usando as vistas.';
+    }
+    carregando3D = false;
+    render();
+  }
+
   function render() {
+    modos.replaceChildren(...(tem3D ? [['3d', 'Carro 3D'], ['vistas', 'Vistas 2D']] : []).map(([v, t]) =>
+      el('button', { type: 'button', class: 'chip' + (modo === v ? ' on' : ''), onclick: () => { modo = v; render(); } }, t)));
     const [id, nome] = VISTAS[vistaIdx];
-    titulo.textContent = nome;
-    pontos.replaceChildren(...VISTAS.map(([v, n], i) => el('button', { type: 'button', class: 'chip' + (i === vistaIdx ? ' on' : ''),
-      style: 'padding:6px 10px;min-height:32px;font-size:12px', onclick: () => { vistaIdx = i; render(); } }, n.replace('Lateral ', 'Lat. ').replace('Vista de ', ''))));
-    let conteudo;
-    if (id === 'cima') conteudo = desenharCima(tipo, estado, aoClicar);
-    else if (id === 'esq' || id === 'dir') conteudo = desenharSvg(formasLateral(tipo, id), estado, aoClicar);
-    else conteudo = desenharSvg(formasFrente(tipo, id === 'traseira'), estado, aoClicar);
-    area.replaceChildren(conteudo);
+    if (modo === '3d') {
+      controles.style.display = 'none';
+      area.style.display = 'none'; area3D.style.display = '';
+      if (!ajuda.textContent.startsWith('O 3D')) ajuda.textContent = 'Arraste para girar · roda do mouse ou dois dedos para aproximar · clique na peça';
+      pontos.replaceChildren(...[['livre', 'Inicial'], ...VISTAS].map(([v, n]) => el('button', { type: 'button', class: 'chip',
+        style: 'padding:6px 10px;min-height:32px;font-size:12px', onclick: () => inst3D && inst3D.vista(v) }, n.replace('Lateral ', 'Lat. ').replace('Vista de ', ''))));
+      if (!inst3D) garantir3D(); else { inst3D.trocarCarroceria(tipo); inst3D.desenhar(estado); }
+    } else {
+      controles.style.display = '';
+      area.style.display = ''; area3D.style.display = 'none';
+      ajuda.textContent = ajuda.textContent.startsWith('O 3D') ? ajuda.textContent : 'Use Girar, os botões das vistas ou arraste o desenho para o lado';
+      titulo.textContent = nome;
+      pontos.replaceChildren(...VISTAS.map(([v, n], i) => el('button', { type: 'button', class: 'chip' + (i === vistaIdx ? ' on' : ''),
+        style: 'padding:6px 10px;min-height:32px;font-size:12px', onclick: () => { vistaIdx = i; render(); } }, n.replace('Lateral ', 'Lat. ').replace('Vista de ', ''))));
+      let conteudo;
+      if (id === 'cima') conteudo = desenharCima(tipo, estado, aoClicar);
+      else if (id === 'esq' || id === 'dir') conteudo = desenharSvg(formasLateral(tipo, id), estado, aoClicar);
+      else conteudo = desenharSvg(formasFrente(tipo, id === 'traseira'), estado, aoClicar);
+      area.replaceChildren(conteudo);
+    }
     extras.replaceChildren(...PECAS_EXTRAS.map(n => el('button', { type: 'button', class: 'chip' + (estado.selecionada === n || estado.marcadas.has(n) ? ' on' : ''), onclick: () => aoClicar(n) }, n)));
   }
 
   function desenhar(novo = {}) {
     if (novo.marcadas) estado.marcadas = new Set(novo.marcadas);
     if ('selecionada' in novo) estado.selecionada = novo.selecionada;
+    estado = { ...estado };
     render();
   }
 
