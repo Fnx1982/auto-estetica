@@ -368,6 +368,7 @@ async function rotasGestao(req, env, eu, p, m) {
   }
   if ((x = p.match(/^\/api\/ordens\/(\d+)\/avarias$/)) && m === 'POST') return criarAvaria(req, env, Number(x[1]));
   if ((x = p.match(/^\/api\/ordens\/(\d+)\/receber$/)) && m === 'POST') return receberOrdem(req, env, eu, Number(x[1]));
+  if ((x = p.match(/^\/api\/ordens\/(\d+)\/parcelar$/)) && m === 'POST') return parcelarOrdem(req, env, eu, Number(x[1]));
   if ((x = p.match(/^\/api\/avarias\/(\d+)$/)) && m === 'DELETE') return excluirAvaria(env, Number(x[1]));
   if ((x = p.match(/^\/api\/avarias\/(\d+)\/fotos$/)) && m === 'POST') return enviarFoto(req, env, Number(x[1]));
   if ((x = p.match(/^\/api\/fotos\/(\d+)$/))) {
@@ -402,6 +403,11 @@ async function rotasGestao(req, env, eu, p, m) {
   if (p === '/api/financeiro' && m === 'GET') { exigirAdmin(eu); return financeiro(env, new URL(req.url).searchParams.get('mes') || hojeSP().data.slice(0, 7)); }
   if (p === '/api/lancamentos' && m === 'POST') { exigirAdmin(eu); return criarLancamento(req, env, eu); }
   if ((x = p.match(/^\/api\/lancamentos\/(\d+)$/)) && m === 'DELETE') { exigirAdmin(eu); return excluirLancamento(env, Number(x[1])); }
+  if ((x = p.match(/^\/api\/lancamentos\/(\d+)\/baixar$/)) && m === 'POST') return baixarParcela(req, env, Number(x[1]));
+  if ((x = p.match(/^\/api\/lancamentos\/(\d+)\/comprovante$/))) {
+    if (m === 'POST') return enviarComprovante(req, env, Number(x[1]));
+    if (m === 'GET') return servirComprovante(env, Number(x[1]));
+  }
   if (p === '/api/financeiro/pagar' && m === 'POST') { exigirAdmin(eu); return pagarColaborador(req, env, eu); }
 
   return null;
@@ -581,7 +587,8 @@ async function salvarVeiculo(req, env, clienteId, id) {
 const SQL_ORDEM = `SELECT o.*, c.nome AS cliente_nome, c.telefone AS cliente_telefone,
   v.marca, v.modelo, v.ano, v.placa, v.cor, v.porte, v.carroceria, u.nome AS colaborador_nome,
   (SELECT COUNT(*) FROM avarias a WHERE a.ordem_id = o.id) AS qtd_avarias,
-  (SELECT COALESCE(SUM(l.valor), 0) FROM lancamentos l WHERE l.ordem_id = o.id AND l.tipo = 'entrada') AS recebido
+  (SELECT COALESCE(SUM(l.valor), 0) FROM lancamentos l WHERE l.ordem_id = o.id AND l.tipo = 'entrada' AND l.status = 'pago') AS recebido,
+  (SELECT COALESCE(SUM(l.valor), 0) FROM lancamentos l WHERE l.ordem_id = o.id AND l.tipo = 'entrada' AND l.status = 'pendente') AS a_receber
   FROM ordens o JOIN clientes c ON c.id = o.cliente_id JOIN veiculos v ON v.id = o.veiculo_id
   LEFT JOIN usuarios u ON u.id = o.colaborador_id`;
 
@@ -605,12 +612,14 @@ async function detalheOrdem(env, id) {
     'SELECT f.id, f.avaria_id FROM fotos f JOIN avarias a ON a.id = f.avaria_id WHERE a.ordem_id = ? ORDER BY f.id'
   ).bind(id).all();
   const orc = await env.DB.prepare('SELECT id, status, total, criado_em FROM orcamentos WHERE ordem_id = ? ORDER BY id DESC').bind(id).all();
-  const pag = await env.DB.prepare("SELECT id, valor, forma_pagamento, data, descricao FROM lancamentos WHERE ordem_id = ? AND tipo = 'entrada' ORDER BY id").bind(id).all();
+  const pag = await env.DB.prepare(`SELECT id, valor, forma_pagamento, data, descricao, status, parcela, comprovante_key IS NOT NULL AS tem_comprovante
+    FROM lancamentos WHERE ordem_id = ? AND tipo = 'entrada' ORDER BY status = 'pendente', data, id`).bind(id).all();
   const aprovado = orc.results.find(x => x.status === 'aprovado');
   return {
     ...o,
     pagamentos: pag.results,
     valor_sugerido: aprovado ? aprovado.total : (orc.results[0] ? orc.results[0].total : null),
+    valor_total: o.valor_combinado ?? (aprovado ? aprovado.total : (orc.results[0] ? orc.results[0].total : null)),
     avarias: av.results.map(a => ({ ...a, fotos: fotos.results.filter(f => f.avaria_id === a.id).map(f => f.id) })),
     orcamentos: orc.results
   };
@@ -650,6 +659,11 @@ async function editarOrdem(req, env, id) {
     sets.push(b.status === 'entregue' ? "saida_em = datetime('now')" : 'saida_em = NULL');
   }
   if ('colaborador_id' in b) { sets.push('colaborador_id = ?'); vals.push(b.colaborador_id ? Number(b.colaborador_id) : null); }
+  if ('valor_combinado' in b) {
+    const v = b.valor_combinado === '' || b.valor_combinado == null ? null : r2(Number(b.valor_combinado));
+    if (v !== null && (!Number.isFinite(v) || v < 0 || v > 1e6)) throw erro(400, 'Valor total inválido.');
+    sets.push('valor_combinado = ?'); vals.push(v);
+  }
   for (const c of ['km', 'objetos', 'observacoes']) {
     if (c in b) { sets.push(`${c} = ?`); vals.push(String(b[c] || '').trim().slice(0, 500) || null); }
   }
@@ -972,7 +986,7 @@ async function painel(env, eu) {
     env.DB.prepare("SELECT status, COUNT(*) AS n FROM ordens WHERE status IN ('fila','execucao','pronto') GROUP BY status"),
     env.DB.prepare("SELECT COUNT(*) AS n FROM orcamentos WHERE status = 'enviado' AND validade >= ?").bind(hoje),
     env.DB.prepare('SELECT nome, quantidade, minimo, unidade FROM produtos WHERE ativo = 1 AND quantidade <= minimo ORDER BY nome'),
-    env.DB.prepare("SELECT tipo, COALESCE(SUM(valor), 0) AS total FROM lancamentos WHERE data = ? GROUP BY tipo").bind(hoje)
+    env.DB.prepare("SELECT tipo, COALESCE(SUM(valor), 0) AS total FROM lancamentos WHERE data = ? AND status = 'pago' GROUP BY tipo").bind(hoje)
   ]);
   const por = Object.fromEntries(st.results.map(r => [r.status, r.n]));
   const cx = Object.fromEntries(caixa.results.map(r => [r.tipo, r.total]));
@@ -1039,18 +1053,78 @@ function validarData(v) {
   return d;
 }
 
+const TIPOS_PAGAMENTO = { avista: 'Pagamento', entrada: 'Entrada (sinal)', parcela: 'Parcela', saldo: 'Saldo final' };
+
 async function receberOrdem(req, env, eu, id) {
   const b = await corpo(req);
   const o = await detalheOrdem(env, id);
   const valor = r2(Number(b.valor));
   if (!Number.isFinite(valor) || valor <= 0 || valor > 1e6) throw erro(400, 'Informe o valor recebido.');
-  if (o.pagamentos.length && !b.complemento) throw erro(409, `Esta entrada já tem ${moedaTxt(o.recebido)} recebido. Para lançar outro valor, marque "valor complementar".`);
   const forma = FORMAS_PAGAMENTO.includes(b.forma_pagamento) ? b.forma_pagamento : 'pix';
+  const tipo = TIPOS_PAGAMENTO[b.tipo_pagamento] ? b.tipo_pagamento : 'avista';
+  const vezes = forma === 'credito' ? Math.min(24, Math.max(1, Math.round(Number(b.parcelas_cartao) || 1))) : 1;
   const aprovado = await env.DB.prepare("SELECT id FROM orcamentos WHERE ordem_id = ? AND status = 'aprovado' ORDER BY id DESC").bind(id).first();
-  await env.DB.prepare(`INSERT INTO lancamentos (tipo, categoria, descricao, valor, data, forma_pagamento, colaborador_id, ordem_id, orcamento_id, criado_por)
-    VALUES ('entrada', 'servico', ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .bind(`Entrada #${id} · ${[o.modelo, o.placa].filter(Boolean).join(' · ')} · ${o.cliente_nome}`, valor, validarData(b.data), forma, o.colaborador_id, id, aprovado ? aprovado.id : null, eu.id).run();
+  const desc = `${TIPOS_PAGAMENTO[tipo]} · entrada #${id} · ${[o.modelo, o.placa].filter(Boolean).join(' · ')} · ${o.cliente_nome}` + (vezes > 1 ? ` · cartão em ${vezes}x` : '');
+  const r = await env.DB.prepare(`INSERT INTO lancamentos (tipo, categoria, descricao, valor, data, forma_pagamento, colaborador_id, ordem_id, orcamento_id, criado_por, status, parcela)
+    VALUES ('entrada', 'servico', ?, ?, ?, ?, ?, ?, ?, ?, 'pago', ?)`)
+    .bind(desc, valor, validarData(b.data), forma, o.colaborador_id, id, aprovado ? aprovado.id : null, eu.id, vezes > 1 ? `${vezes}x cartão` : null).run();
+  return json({ ...(await detalheOrdem(env, id)), lancamento_id: r.meta.last_row_id });
+}
+
+// Parcelar o saldo: cria parcelas "a receber" com vencimento
+async function parcelarOrdem(req, env, eu, id) {
+  const b = await corpo(req);
+  const o = await detalheOrdem(env, id);
+  const lista = Array.isArray(b.parcelas) ? b.parcelas.slice(0, 24) : [];
+  if (!lista.length) throw erro(400, 'Informe as parcelas.');
+  const forma = FORMAS_PAGAMENTO.includes(b.forma_pagamento) ? b.forma_pagamento : null;
+  const aprovado = await env.DB.prepare("SELECT id FROM orcamentos WHERE ordem_id = ? AND status = 'aprovado' ORDER BY id DESC").bind(id).first();
+  const base = `entrada #${id} · ${[o.modelo, o.placa].filter(Boolean).join(' · ')} · ${o.cliente_nome}`;
+  const ops = lista.map((p, n) => {
+    const v = r2(Number(p.valor));
+    if (!Number.isFinite(v) || v <= 0) throw erro(400, `Valor inválido na parcela ${n + 1}.`);
+    const rotulo = `${n + 1}/${lista.length}`;
+    return env.DB.prepare(`INSERT INTO lancamentos (tipo, categoria, descricao, valor, data, forma_pagamento, colaborador_id, ordem_id, orcamento_id, criado_por, status, parcela)
+      VALUES ('entrada', 'servico', ?, ?, ?, ?, ?, ?, ?, ?, 'pendente', ?)`)
+      .bind(`Parcela ${rotulo} · ${base}`, v, validarData(p.data), forma, o.colaborador_id, id, aprovado ? aprovado.id : null, eu.id, rotulo);
+  });
+  await env.DB.batch(ops);
   return json(await detalheOrdem(env, id));
+}
+
+// Dar baixa numa parcela a receber (o cliente pagou)
+async function baixarParcela(req, env, id) {
+  const b = await corpo(req);
+  const l = await env.DB.prepare("SELECT * FROM lancamentos WHERE id = ? AND status = 'pendente'").bind(id).first();
+  if (!l) throw erro(404, 'Parcela não encontrada ou já recebida.');
+  const forma = FORMAS_PAGAMENTO.includes(b.forma_pagamento) ? b.forma_pagamento : (l.forma_pagamento || 'pix');
+  const valor = b.valor !== undefined && b.valor !== '' ? r2(Number(b.valor)) : l.valor;
+  if (!Number.isFinite(valor) || valor <= 0) throw erro(400, 'Valor inválido.');
+  await env.DB.prepare("UPDATE lancamentos SET status = 'pago', data = ?, forma_pagamento = ?, valor = ? WHERE id = ?").bind(validarData(b.data), forma, valor, id).run();
+  return l.ordem_id ? json(await detalheOrdem(env, l.ordem_id)) : json({ ok: true });
+}
+
+async function enviarComprovante(req, env, id) {
+  if (!env.ARQUIVOS) throw erro(500, 'Bucket R2 não vinculado ao Worker (binding ARQUIVOS).');
+  const l = await env.DB.prepare('SELECT id, ordem_id, comprovante_key FROM lancamentos WHERE id = ?').bind(id).first();
+  if (!l) throw erro(404, 'Lançamento não encontrado.');
+  const tipos = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'application/pdf': 'pdf' };
+  const tipo = (req.headers.get('Content-Type') || '').split(';')[0].trim();
+  if (!tipos[tipo]) throw erro(400, 'Envie o comprovante em JPG, PNG, WEBP ou PDF.');
+  const dados = await req.arrayBuffer();
+  if (!dados.byteLength) throw erro(400, 'Arquivo vazio.');
+  if (dados.byteLength > FOTO_MAX_BYTES) throw erro(400, 'Comprovante maior que 5 MB.');
+  const key = `comprovantes/${l.ordem_id ? 'ordem-' + l.ordem_id : 'geral'}/${id}-${tokenAleatorio().slice(0, 12)}.${tipos[tipo]}`;
+  await env.ARQUIVOS.put(key, dados, { httpMetadata: { contentType: tipo } });
+  await env.DB.prepare('UPDATE lancamentos SET comprovante_key = ? WHERE id = ?').bind(key, id).run();
+  if (l.comprovante_key) await env.ARQUIVOS.delete(l.comprovante_key);
+  return l.ordem_id ? json(await detalheOrdem(env, l.ordem_id)) : json({ ok: true });
+}
+
+async function servirComprovante(env, id) {
+  const l = await env.DB.prepare('SELECT comprovante_key FROM lancamentos WHERE id = ?').bind(id).first();
+  if (!l || !l.comprovante_key) throw erro(404, 'Comprovante não encontrado.');
+  return respostaArquivo(env, l.comprovante_key);
 }
 
 function moedaTxt(v) { return 'R$ ' + Number(v || 0).toFixed(2).replace('.', ','); }
@@ -1071,6 +1145,8 @@ async function criarLancamento(req, env, eu) {
 }
 
 async function excluirLancamento(env, id) {
+  const l = await env.DB.prepare('SELECT comprovante_key FROM lancamentos WHERE id = ?').bind(id).first();
+  if (l && l.comprovante_key && env.ARQUIVOS) await env.ARQUIVOS.delete(l.comprovante_key);
   const r = await env.DB.prepare('DELETE FROM lancamentos WHERE id = ?').bind(id).run();
   if (!r.meta.changes) throw erro(404, 'Lançamento não encontrado.');
   return json({ ok: true });
@@ -1081,7 +1157,7 @@ async function equipeDoMes(env, mes) {
   const [us, fat, pagos] = await env.DB.batch([
     env.DB.prepare('SELECT id, nome, salario, comissao_tipo, comissao_valor, excluido, ativo FROM usuarios ORDER BY nome'),
     env.DB.prepare(`SELECT colaborador_id, COUNT(DISTINCT ordem_id) AS carros, COALESCE(SUM(valor), 0) AS faturado
-      FROM lancamentos WHERE tipo = 'entrada' AND categoria = 'servico' AND data BETWEEN ? AND ? AND colaborador_id IS NOT NULL GROUP BY colaborador_id`).bind(inicio, fim),
+      FROM lancamentos WHERE tipo = 'entrada' AND categoria = 'servico' AND status = 'pago' AND data BETWEEN ? AND ? AND colaborador_id IS NOT NULL GROUP BY colaborador_id`).bind(inicio, fim),
     env.DB.prepare(`SELECT colaborador_id, categoria, COALESCE(SUM(valor), 0) AS pago FROM lancamentos
       WHERE tipo = 'saida' AND categoria IN ('salario', 'comissao') AND referencia = ? GROUP BY colaborador_id, categoria`).bind(mes)
   ]);
@@ -1100,16 +1176,21 @@ async function financeiro(env, mes) {
   const inicio = mes + '-01', fim = mes + '-31';
   const lanc = await env.DB.prepare(`SELECT l.*, u.nome AS colaborador_nome FROM lancamentos l LEFT JOIN usuarios u ON u.id = l.colaborador_id
     WHERE l.data BETWEEN ? AND ? ORDER BY l.data DESC, l.id DESC`).bind(inicio, fim).all();
-  const entradas = r2(lanc.results.filter(l => l.tipo === 'entrada').reduce((a, l) => a + l.valor, 0));
-  const saidas = r2(lanc.results.filter(l => l.tipo === 'saida').reduce((a, l) => a + l.valor, 0));
+  const pagos = lanc.results.filter(l => l.status !== 'pendente');
+  const entradas = r2(pagos.filter(l => l.tipo === 'entrada').reduce((a, l) => a + l.valor, 0));
+  const saidas = r2(pagos.filter(l => l.tipo === 'saida').reduce((a, l) => a + l.valor, 0));
+  const aReceber = await env.DB.prepare(`SELECT l.id, l.valor, l.data, l.descricao, l.parcela, l.ordem_id, l.forma_pagamento FROM lancamentos l
+    WHERE l.status = 'pendente' ORDER BY l.data, l.id LIMIT 200`).all();
   const porCategoria = {};
-  for (const l of lanc.results) {
+  for (const l of pagos) {
     const k = l.tipo + ':' + l.categoria;
     porCategoria[k] = r2((porCategoria[k] || 0) + l.valor);
   }
   return json({
-    mes, categorias: CATEGORIAS, lancamentos: lanc.results,
-    totais: { entradas, saidas, resultado: r2(entradas - saidas) },
+    mes, categorias: CATEGORIAS, lancamentos: pagos.map(l => ({ ...l, tem_comprovante: !!l.comprovante_key, comprovante_key: undefined })),
+    a_receber: aReceber.results, hoje: hojeSP().data,
+    totais: { entradas, saidas, resultado: r2(entradas - saidas),
+      a_receber_mes: r2(lanc.results.filter(l => l.status === 'pendente').reduce((a, l) => a + l.valor, 0)) },
     por_categoria: Object.entries(porCategoria).map(([k, total]) => { const [tipo, categoria] = k.split(':'); return { tipo, categoria, nome: CATEGORIAS[tipo][categoria] || categoria, total }; })
       .sort((a, b) => b.total - a.total),
     equipe: await equipeDoMes(env, mes)

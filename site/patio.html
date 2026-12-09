@@ -45,7 +45,8 @@
         el('div', { class: 'dica' }, `#${o.id} · entrou ${dataHora(o.entrada_em)}${o.colaborador_nome ? ' · ' + o.colaborador_nome : ''}`),
         el('div', { class: 'acoes', style: 'gap:6px' },
           o.qtd_avarias ? el('span', { class: 'st alerta' }, `${o.qtd_avarias} avaria(s)`) : null,
-          o.recebido ? el('span', { class: 'st pronto' }, 'pago ' + moeda(o.recebido)) : null),
+          o.recebido ? el('span', { class: 'st pronto' }, 'recebido ' + moeda(o.recebido)) : null,
+          o.a_receber ? el('span', { class: 'st enviado' }, 'a receber ' + moeda(o.a_receber)) : null),
         el('button', { class: 'botao peq', type: 'button', onclick: () => mover(o, proximo[0]) }, proximo[1] + ' →'),
         el('div', { class: 'acoes', style: 'gap:6px' }, sel,
           el('a', { class: 'botao sec peq', href: 'ordem.html?id=' + o.id, style: 'text-decoration:none' }, 'Abrir / editar')));

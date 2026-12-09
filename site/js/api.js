@@ -216,3 +216,24 @@ function avisar(titulo, conteudo) {
     fechar.focus();
   });
 }
+
+// Abre um arquivo que exige login (comprovante): imagem em tela cheia, PDF em outra aba
+async function abrirArquivoProtegido(caminho) {
+  const r = await fetch(window.API_URL + caminho, { headers: { Authorization: 'Bearer ' + API.token() } });
+  if (!r.ok) throw new Error('Não foi possível abrir o arquivo.');
+  const blob = await r.blob();
+  const url = URL.createObjectURL(blob);
+  if (blob.type === 'application/pdf') { window.open(url, '_blank', 'noopener'); return; }
+  const z = el('div', { class: 'zoom', onclick: () => { z.remove(); URL.revokeObjectURL(url); } }, el('img', { src: url, alt: 'Comprovante' }));
+  document.body.append(z);
+}
+
+// Soma dias a uma data AAAA-MM-DD (para vencimentos)
+function somarMeses(data, meses) {
+  const [a, m, d] = data.split('-').map(Number);
+  const alvo = new Date(a, m - 1 + meses, 1);
+  const ultimo = new Date(alvo.getFullYear(), alvo.getMonth() + 1, 0).getDate();
+  alvo.setDate(Math.min(d, ultimo));
+  return alvo.toLocaleDateString('en-CA');
+}
+function hojeISO() { return new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' }); }

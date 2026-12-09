@@ -1,0 +1,1 @@
+ALTER TABLE lancamentos ADD COLUMN status TEXT NOT NULL DEFAULT 'pago'; ALTER TABLE lancamentos ADD COLUMN comprovante_key TEXT; ALTER TABLE lancamentos ADD COLUMN parcela TEXT; ALTER TABLE ordens ADD COLUMN valor_combinado REAL;

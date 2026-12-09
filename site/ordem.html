@@ -144,31 +144,128 @@
 
     async function recarregar() { ordem = await API.req('/api/ordens/' + id); desenhar(); }
 
+    const TIPOS_PAG = [['avista', 'À vista'], ['entrada', 'Entrada (sinal)'], ['parcela', 'Parcela'], ['saldo', 'Saldo final']];
+    const nomeForma = (f) => (FORMAS.find(x => x[0] === f) || [, '—'])[1];
+
     function desenharPagamento() {
       const o = ordem, box = document.getElementById('pagamento');
-      const lista = o.pagamentos.map(p => el('div', { class: 'lista-item' },
-        el('span', {}, dataBR(p.data), ' · ', (FORMAS.find(f => f[0] === p.forma_pagamento) || [, ''])[1]), el('b', { class: 'verde' }, moeda(p.valor))));
-      const valor = el('input', { type: 'number', min: 0.01, step: 0.01, style: 'width:140px', value: o.pagamentos.length ? '' : (o.valor_sugerido ?? ''), 'aria-label': 'Valor recebido' });
-      let forma = 'pix';
-      const formas = el('div', { class: 'chips' });
-      const desenharFormas = () => formas.replaceChildren(...FORMAS.map(([v, t]) => el('button', { type: 'button', class: 'chip' + (forma === v ? ' on' : ''), onclick: () => { forma = v; desenharFormas(); } }, t)));
-      desenharFormas();
+      const admin = usuario.papel === 'admin';
+      const total = o.valor_total;
+      const falta = total != null ? Math.max(0, Math.round((total - o.recebido - o.a_receber) * 100) / 100) : null;
       const msg = el('div', { class: 'msg' });
-      const botao = el('button', { class: 'botao', type: 'button', onclick: async () => {
-        limparMsg(msg); botao.disabled = true;
+      const erro = (e) => mostrarMsg(msg, e.message);
+
+      // ---- resumo ----
+      const inpTotal = el('input', { type: 'number', min: 0, step: 0.01, value: total ?? '', style: 'width:130px', 'aria-label': 'Valor total do serviço' });
+      const resumo = el('div', { class: 'grade', style: 'grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:12px' },
+        el('div', { class: 'alerta-box', style: 'background:#F6F7F9;border-color:#E3E6EB' }, el('div', { class: 'dica' }, 'Total do serviço'), el('b', { style: 'font-size:18px' }, total != null ? moeda(total) : '—')),
+        el('div', { class: 'alerta-box', style: 'background:#F0FDF4;border-color:#BBF7D0' }, el('div', { class: 'dica' }, 'Recebido'), el('b', { class: 'verde', style: 'font-size:18px' }, moeda(o.recebido))),
+        el('div', { class: 'alerta-box', style: 'background:#F0F9FF;border-color:#BAE6FD' }, el('div', { class: 'dica' }, 'Parcelas a receber'), el('b', { style: 'font-size:18px;color:#075985' }, moeda(o.a_receber))),
+        el('div', { class: 'alerta-box' }, el('div', { class: 'dica' }, 'Falta lançar'), el('b', { style: 'font-size:18px;color:#9A3412' }, falta != null ? moeda(falta) : '—')));
+      const editarTotal = el('div', { class: 'acoes', style: 'margin-bottom:12px' },
+        el('label', { style: 'flex-direction:row;align-items:center;gap:8px' }, 'Valor total combinado (R$)', inpTotal),
+        el('button', { class: 'botao sec peq', type: 'button', onclick: async () => {
+          try { ordem = await API.req('/api/ordens/' + id, { metodo: 'PUT', corpo: { valor_combinado: inpTotal.value } }); desenhar(); } catch (e) { erro(e); }
+        } }, 'Salvar total'),
+        el('span', { class: 'dica' }, o.valor_sugerido != null ? `Orçamento: ${moeda(o.valor_sugerido)}` : 'Sem orçamento: informe o total combinado'));
+
+      // ---- lista de pagamentos ----
+      const linhas = o.pagamentos.map(p => {
+        const pendente = p.status === 'pendente';
+        const vencida = pendente && p.data < hojeISO();
+        const arquivo = el('input', { type: 'file', accept: 'image/*,application/pdf', style: 'display:none', onchange: async (ev) => {
+          const f = ev.target.files[0]; ev.target.value = ''; if (!f) return;
+          try {
+            const envio = f.type.startsWith('image/') ? await comprimirImagem(f) : f;
+            ordem = await API.req(`/api/lancamentos/${p.id}/comprovante`, { metodo: 'POST', arquivo: envio }); desenhar();
+          } catch (e) { erro(e); }
+        } });
+        const titulo = (p.descricao || '').split(' · ')[0];
+        return el('div', { class: 'lista-item', style: 'align-items:flex-start;flex-wrap:nowrap' },
+          el('div', { style: 'flex:1;min-width:0' },
+            el('b', {}, titulo), p.parcela && !titulo.includes(p.parcela) ? el('span', { class: 'dica' }, ' · ' + p.parcela) : null,
+            el('small', {}, pendente ? (vencida ? 'venceu em ' : 'vence em ') + dataBR(p.data) : 'recebido em ' + dataBR(p.data) + ' · ' + nomeForma(p.forma_pagamento)),
+            el('div', { class: 'acoes', style: 'gap:6px;margin-top:6px' },
+              el('span', { class: 'st ' + (pendente ? (vencida ? 'cancelado' : 'enviado') : 'pronto') }, pendente ? (vencida ? 'vencida' : 'a receber') : 'recebido'),
+              p.tem_comprovante ? el('button', { class: 'botao sec peq', type: 'button', onclick: () => abrirArquivoProtegido(`/api/lancamentos/${p.id}/comprovante`).catch(erro) }, 'Ver comprovante') : null,
+              el('label', { class: 'botao sec peq', style: 'flex-direction:row;cursor:pointer' }, p.tem_comprovante ? 'Trocar comprovante' : 'Anexar comprovante', arquivo),
+              pendente ? el('button', { class: 'botao peq', type: 'button', onclick: async () => {
+                if (!(await confirmar(`Lançar a parcela ${p.parcela || ''} de ${moeda(p.valor)} como recebida hoje?`, { titulo: 'Dar baixa na parcela', botao: 'Sim, recebi' }))) return;
+                try { ordem = await API.req(`/api/lancamentos/${p.id}/baixar`, { metodo: 'POST', corpo: { data: hojeISO() } }); desenhar(); } catch (e) { erro(e); }
+              } }, 'Dar baixa') : null,
+              admin ? el('button', { class: 'botao sec peq', type: 'button', onclick: async () => {
+                if (!(await confirmar(`Remover o lançamento de ${moeda(p.valor)}${p.tem_comprovante ? ' e o comprovante' : ''}?`))) return;
+                try { await API.req('/api/lancamentos/' + p.id, { metodo: 'DELETE' }); await recarregar(); } catch (e) { erro(e); }
+              } }, 'Remover') : null)),
+          el('b', { class: pendente ? '' : 'verde', style: 'white-space:nowrap' }, moeda(p.valor)));
+      });
+
+      // ---- registrar pagamento ----
+      let tipo = o.pagamentos.some(p => p.status === 'pago') ? 'saldo' : 'avista', forma = 'pix';
+      const valor = el('input', { type: 'number', min: 0.01, step: 0.01, style: 'width:130px', value: falta ? falta : '', 'aria-label': 'Valor recebido' });
+      const data = el('input', { type: 'date', value: hojeISO(), style: 'width:160px', 'aria-label': 'Data do pagamento' });
+      const vezes = el('select', { 'aria-label': 'Parcelas no cartão', style: 'width:auto' }, Array.from({ length: 12 }, (_, i) => el('option', { value: i + 1 }, i ? `${i + 1}x` : 'à vista')));
+      const boxVezes = el('label', { style: 'flex-direction:row;align-items:center;gap:8px;display:none' }, 'Cartão em', vezes);
+      const comprovante = el('input', { type: 'file', accept: 'image/*,application/pdf', 'aria-label': 'Comprovante (opcional)' });
+      const tipos = el('div', { class: 'chips' }), formas = el('div', { class: 'chips' });
+      const desenharChips = () => {
+        tipos.replaceChildren(...TIPOS_PAG.map(([v, t]) => el('button', { type: 'button', class: 'chip' + (tipo === v ? ' on' : ''), onclick: () => { tipo = v; desenharChips(); } }, t)));
+        formas.replaceChildren(...FORMAS.map(([v, t]) => el('button', { type: 'button', class: 'chip' + (forma === v ? ' on' : ''), onclick: () => { forma = v; desenharChips(); } }, t)));
+        boxVezes.style.display = forma === 'credito' ? '' : 'none';
+      };
+      desenharChips();
+      const registrar = el('button', { class: 'botao', type: 'button', onclick: async () => {
+        limparMsg(msg); registrar.disabled = true;
         try {
-          ordem = await API.req('/api/ordens/' + id + '/receber', { metodo: 'POST', corpo: { valor: valor.value, forma_pagamento: forma, complemento: o.pagamentos.length > 0 } });
+          const r = await API.req('/api/ordens/' + id + '/receber', { metodo: 'POST', corpo: { valor: valor.value, forma_pagamento: forma, tipo_pagamento: tipo, data: data.value, parcelas_cartao: vezes.value } });
+          ordem = r;
+          const f = comprovante.files[0];
+          if (f && r.lancamento_id) ordem = await API.req(`/api/lancamentos/${r.lancamento_id}/comprovante`, { metodo: 'POST', arquivo: f.type.startsWith('image/') ? await comprimirImagem(f) : f });
           desenhar();
-        } catch (e) { mostrarMsg(msg, e.message); botao.disabled = false; }
-      } }, o.pagamentos.length ? 'Lançar valor complementar' : 'Receber pagamento');
-      box.replaceChildren(
-        o.pagamentos.length ? el('div', { class: 'msg ok', style: 'display:block;margin-bottom:10px' }, `Recebido: ${moeda(o.recebido)}`) : null,
-        ...lista,
+        } catch (e) { erro(e); registrar.disabled = false; }
+      } }, 'Registrar pagamento');
+
+      // ---- parcelar o que falta ----
+      const qtd = el('input', { type: 'number', min: 2, max: 24, value: 2, style: 'width:80px', 'aria-label': 'Número de parcelas' });
+      const primeira = el('input', { type: 'date', value: somarMeses(hojeISO(), 1), style: 'width:160px', 'aria-label': 'Primeiro vencimento' });
+      const baseParc = el('input', { type: 'number', min: 0.01, step: 0.01, value: falta || '', style: 'width:130px', 'aria-label': 'Valor a parcelar' });
+      const previa = el('div', { style: 'display:flex;flex-direction:column;gap:6px' });
+      let parcelas = [];
+      const calcular = () => {
+        const n = Math.min(24, Math.max(2, Number(qtd.value) || 2)), totalP = Number(baseParc.value) || 0;
+        const cada = Math.floor(totalP / n * 100) / 100;
+        parcelas = Array.from({ length: n }, (_, i) => ({ valor: i === n - 1 ? Math.round((totalP - cada * (n - 1)) * 100) / 100 : cada, data: somarMeses(primeira.value || hojeISO(), i) }));
+        previa.replaceChildren(...parcelas.map((p, i) => el('div', { class: 'acoes', style: 'gap:8px' },
+          el('span', { class: 'dica', style: 'width:44px' }, `${i + 1}/${n}`),
+          el('input', { type: 'date', value: p.data, style: 'width:160px', oninput: (e) => { p.data = e.target.value; } }),
+          el('input', { type: 'number', step: 0.01, value: p.valor, style: 'width:120px', oninput: (e) => { p.valor = e.target.value; } }))));
+      };
+      [qtd, primeira, baseParc].forEach(x => x.addEventListener('input', calcular));
+      calcular();
+      const criarParcelas = el('button', { class: 'botao sec', type: 'button', onclick: async () => {
+        limparMsg(msg);
+        try { ordem = await API.req('/api/ordens/' + id + '/parcelar', { metodo: 'POST', corpo: { parcelas, forma_pagamento: forma } }); desenhar(); } catch (e) { erro(e); }
+      } }, 'Criar parcelas a receber');
+      const blocoParcelar = el('details', { style: 'margin-top:14px' },
+        el('summary', { style: 'cursor:pointer;font-weight:600' }, 'Parcelar o restante (cliente paga depois)'),
         el('div', { style: 'display:flex;flex-direction:column;gap:10px;margin-top:10px' },
-          o.valor_sugerido != null && !o.pagamentos.length ? el('span', { class: 'dica' }, `Valor do orçamento: ${moeda(o.valor_sugerido)}`) : null,
-          el('label', { style: 'flex-direction:row;align-items:center;gap:10px' }, 'Valor (R$)', valor), formas, msg, botao,
-          el('span', { class: 'dica' }, 'O valor entra no Financeiro e conta na comissão do colaborador responsável.')));
-      if (location.hash === '#receber' && !o.pagamentos.length) { document.getElementById('receber').scrollIntoView({ behavior: 'smooth' }); history.replaceState(null, '', location.pathname + location.search); }
+          el('div', { class: 'acoes' }, el('label', { style: 'flex-direction:row;align-items:center;gap:8px' }, 'Valor', baseParc),
+            el('label', { style: 'flex-direction:row;align-items:center;gap:8px' }, 'Parcelas', qtd),
+            el('label', { style: 'flex-direction:row;align-items:center;gap:8px' }, '1º vencimento', primeira)),
+          previa, criarParcelas,
+          el('span', { class: 'dica' }, 'As parcelas ficam "a receber". Quando o cliente pagar, clique em "Dar baixa". Só o que foi recebido entra no caixa e na comissão.')));
+
+      box.replaceChildren(resumo, editarTotal,
+        ...(linhas.length ? linhas : [el('div', { class: 'vazio' }, 'Nenhum pagamento ainda.')]),
+        el('div', { style: 'display:flex;flex-direction:column;gap:10px;margin-top:14px;border-top:1px solid var(--borda);padding-top:14px' },
+          el('b', {}, 'Registrar pagamento'), tipos,
+          el('div', { class: 'acoes' }, el('label', { style: 'flex-direction:row;align-items:center;gap:8px' }, 'Valor (R$)', valor),
+            el('label', { style: 'flex-direction:row;align-items:center;gap:8px' }, 'Data', data)),
+          formas, boxVezes,
+          el('label', {}, 'Comprovante (opcional): foto ou PDF', comprovante),
+          msg, registrar),
+        blocoParcelar);
+      if (location.hash === '#receber') { document.getElementById('receber').scrollIntoView({ behavior: 'smooth' }); history.replaceState(null, '', location.pathname + location.search); }
     }
 
     async function excluirOrdem() {

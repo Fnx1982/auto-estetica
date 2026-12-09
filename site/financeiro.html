@@ -35,6 +35,11 @@
             </table></div>
           </section>
           <section class="card">
+            <h2>A receber (parcelas de clientes)</h2>
+            <p class="dica" style="font-size:14px;margin:-6px 0 12px">Parcelas criadas nas entradas de veículo. Não contam no caixa até você dar baixa.</p>
+            <div id="a-receber"></div>
+          </section>
+          <section class="card">
             <h2>Equipe: salários e comissões do mês</h2>
             <p class="dica" style="font-size:14px;margin:-6px 0 12px">A comissão conta os carros com pagamento recebido no mês, pelo colaborador responsável pela entrada. Salário e comissão de cada um são definidos em Colaboradores.</p>
             <div class="tabela"><table style="min-width:640px">
@@ -105,6 +110,7 @@
         numero('Saídas', moeda(t.saidas), '#B91C1C'),
         numero(lucro ? 'Lucro do mês' : 'Prejuízo do mês', moeda(Math.abs(t.resultado)), lucro ? '#15803D' : '#B91C1C',
           t.entradas ? `margem ${(t.resultado / t.entradas * 100).toFixed(1).replace('.', ',')}%` : null),
+        numero('A receber neste mês', moeda(t.a_receber_mes || 0), '#075985', 'parcelas com vencimento no mês'),
         numero('Quebras / danos', moeda((dados.por_categoria.find(c => c.categoria === 'quebra') || { total: 0 }).total), '#9A3412'));
 
       document.getElementById('filtro').replaceChildren(...[['todos', 'Todos'], ['entrada', 'Entradas'], ['saida', 'Saídas']].map(([v, n]) =>
@@ -113,11 +119,21 @@
       document.getElementById('extrato').replaceChildren(...(lista.length ? lista.map(l => el('tr', {},
         el('td', {}, dataBR(l.data)),
         el('td', {}, l.ordem_id ? el('a', { href: 'ordem.html?id=' + l.ordem_id }, l.descricao) : l.descricao,
-          l.forma_pagamento ? el('small', { class: 'dica', style: 'display:block' }, ({ pix: 'PIX', dinheiro: 'Dinheiro', debito: 'Débito', credito: 'Crédito' })[l.forma_pagamento]) : null),
+          l.forma_pagamento ? el('small', { class: 'dica', style: 'display:block' }, ({ pix: 'PIX', dinheiro: 'Dinheiro', debito: 'Débito', credito: 'Crédito' })[l.forma_pagamento] + (l.parcela ? ' · ' + l.parcela : '')) : null,
+          l.tem_comprovante ? el('button', { class: 'botao sec peq', type: 'button', style: 'margin-top:4px;min-height:30px;padding:4px 10px', onclick: () => abrirArquivoProtegido(`/api/lancamentos/${l.id}/comprovante`).catch(e => mostrarMsg(msg, e.message)) }, 'Ver comprovante') : null),
         el('td', {}, el('span', { class: 'st ' + (l.tipo === 'entrada' ? 'pronto' : l.categoria === 'quebra' ? 'alerta' : 'fila') }, dados.categorias[l.tipo][l.categoria] || l.categoria)),
         el('td', { style: `text-align:right;font-weight:700;white-space:nowrap;color:${l.tipo === 'entrada' ? '#15803D' : '#B91C1C'}` }, (l.tipo === 'entrada' ? '+ ' : '− ') + moeda(l.valor)),
         el('td', { style: 'text-align:right;width:44px' }, el('button', { class: 'botao sec peq', type: 'button', title: 'Excluir lançamento', 'aria-label': 'Excluir lançamento ' + l.descricao, style: 'min-width:36px;padding:6px 10px', onclick: () => excluir(l) }, '×'))))
         : [el('tr', {}, el('td', { colspan: 5, class: 'vazio' }, 'Nenhum lançamento neste mês.'))]));
+
+      document.getElementById('a-receber').replaceChildren(...(dados.a_receber.length ? dados.a_receber.map(l => {
+        const vencida = l.data < dados.hoje;
+        return el('div', { class: 'lista-item' },
+          el('div', {}, l.ordem_id ? el('a', { href: 'ordem.html?id=' + l.ordem_id + '#receber' }, l.descricao) : el('span', {}, l.descricao),
+            el('small', { style: vencida ? 'color:#B91C1C;font-weight:600' : '' }, (vencida ? 'venceu em ' : 'vence em ') + dataBR(l.data))),
+          el('div', { class: 'acoes', style: 'gap:8px' }, el('b', {}, moeda(l.valor)),
+            el('button', { class: 'botao peq', type: 'button', onclick: () => baixar(l) }, 'Dar baixa')));
+      }) : [el('div', { class: 'vazio' }, 'Nenhuma parcela a receber.')]));
 
       document.getElementById('equipe').replaceChildren(...(dados.equipe.length ? dados.equipe.map(u => {
         const faltaCom = Math.max(0, u.comissao_devida - u.comissao_paga), faltaSal = Math.max(0, u.salario - u.salario_pago);
@@ -148,6 +164,12 @@
     async function pagar(u, tipo, valor) {
       if (!(await confirmar(`Lançar ${tipo === 'salario' ? 'salário' : 'comissão'} de ${moeda(valor)} para ${u.nome} como saída?`))) return;
       try { dados = await API.req('/api/financeiro/pagar', { metodo: 'POST', corpo: { colaborador_id: u.id, tipo, mes: inputMes.value } }); desenhar(); }
+      catch (e) { mostrarMsg(msg, e.message); }
+    }
+
+    async function baixar(l) {
+      if (!(await confirmar(`Lançar ${l.parcela ? 'a parcela ' + l.parcela : 'este valor'} de ${moeda(l.valor)} como recebida hoje?`, { titulo: 'Dar baixa', botao: 'Sim, recebi' }))) return;
+      try { await API.req(`/api/lancamentos/${l.id}/baixar`, { metodo: 'POST', corpo: { data: hojeISO() } }); carregar(); }
       catch (e) { mostrarMsg(msg, e.message); }
     }
 
