@@ -157,7 +157,7 @@ async function login(req, env) {
   const chave = `${codigo}:${usuario}`;
   const t = await verificarBloqueioLogin(env, chave);
 
-  const emp = await env.DB.prepare('SELECT id, status, motivo_bloqueio FROM empresa WHERE codigo = ? /*todas-empresas: login*/').bind(codigo).first();
+  const emp = await env.DB.prepare('SELECT id, status, motivo_bloqueio, inativa_em FROM empresa WHERE codigo = ? /*todas-empresas: login*/').bind(codigo).first();
   const u = emp ? await env.DB.prepare('SELECT * FROM usuarios WHERE usuario = ? AND empresa_id = ?').bind(`${emp.id}:${usuario}`, emp.id).first() : null;
   // mesmo sem usuário, calcula um hash para não revelar quem existe pelo tempo de resposta
   const ok = u ? await verificarSenha(senha, u.senha_hash) : (await gerarHash(senha), false);
@@ -167,7 +167,7 @@ async function login(req, env) {
     if (ok && !u.ativo) throw erro(403, 'Usuário desativado. Fale com o administrador da empresa.');
     throw erro(401, `Código da empresa, usuário ou senha inválidos. Restam ${restam} tentativa(s).`);
   }
-  if (emp.status !== 'ativa') throw bloqueada(emp.motivo_bloqueio);
+  if (emp.status !== 'ativa') throw bloqueada(emp.motivo_bloqueio, emp.inativa_em);
 
   const token = tokenAleatorio();
   const agora = Date.now();
@@ -180,8 +180,9 @@ async function login(req, env) {
   return json({ token, usuario: publico(u), codigo });
 }
 
-function bloqueada(motivo) {
-  const e = erro(423, 'O acesso desta empresa está suspenso' + (motivo ? `: ${String(motivo).replace(/[.!]+$/, '')}.` : '.') + ' Fale com o suporte do sistema.');
+function bloqueada(motivo, inativa) {
+  const e = erro(423, inativa ? 'Esta conta está inativa. Fale com o suporte do sistema para reativar.'
+    : 'O acesso desta empresa está suspenso' + (motivo ? `: ${String(motivo).replace(/[.!]+$/, '')}.` : '.') + ' Fale com o suporte do sistema.');
   e.codigo = 'empresa_bloqueada';
   return e;
 }
@@ -202,13 +203,13 @@ async function autenticar(req, env) {
   const th = await sha256hex(token);
   const s = await env.DB.prepare(
     `SELECT u.id, u.nome, u.login, u.papel, u.ativo, u.empresa_id, s.expira_em, s.suporte_por,
-       e.codigo, e.status AS empresa_status, e.motivo_bloqueio, sa.nome AS suporte_nome
+       e.codigo, e.status AS empresa_status, e.motivo_bloqueio, e.inativa_em, sa.nome AS suporte_nome
      FROM sessoes s JOIN usuarios u ON u.id = s.usuario_id JOIN empresa e ON e.id = u.empresa_id
      LEFT JOIN superadmins sa ON sa.id = s.suporte_por
      WHERE s.token_hash = ? /*todas-empresas: a sessão define a empresa*/`
   ).bind(th).first();
   if (!s || s.expira_em < Date.now() || !s.ativo) throw erro(401, 'Sessão expirada. Faça login novamente.');
-  if (s.empresa_status !== 'ativa' && !s.suporte_por) throw bloqueada(s.motivo_bloqueio);
+  if (s.empresa_status !== 'ativa' && !s.suporte_por) throw bloqueada(s.motivo_bloqueio, s.inativa_em);
   return { ...s, token_hash: th };
 }
 
@@ -220,7 +221,7 @@ function exigirAdmin(eu) {
 async function lerEmpresa(env) {
   const e = await env.DB.prepare('SELECT * FROM empresa WHERE id = ?').bind(env.E).first();
   if (!e) throw erro(404, 'Empresa não encontrada.');
-  const { obs_interna, responsavel, contato, motivo_bloqueio, ...pub } = e; // dados internos do dono do sistema não vão para a empresa
+  const { obs_interna, responsavel, contato, motivo_bloqueio, inativa_em, ...pub } = e; // dados internos do dono do sistema não vão para a empresa
   return pub;
 }
 
@@ -408,11 +409,14 @@ async function rotasSuper(req, env, p, m) {
   if ((x = p.match(/^\/api\/super\/empresas\/(\d+)$/)) && m === 'PUT') return superEditarEmpresa(req, env, Number(x[1]));
   if ((x = p.match(/^\/api\/super\/empresas\/(\d+)\/status$/)) && m === 'POST') return superStatusEmpresa(req, env, Number(x[1]));
   if ((x = p.match(/^\/api\/super\/empresas\/(\d+)\/usuarios$/)) && m === 'GET') return superUsuariosEmpresa(env, Number(x[1]));
+  if ((x = p.match(/^\/api\/super\/empresas\/(\d+)\/backup$/)) && m === 'GET') return superBackupEmpresa(env, sa, Number(x[1]));
+  if ((x = p.match(/^\/api\/super\/empresas\/(\d+)$/)) && m === 'DELETE') return superExcluirEmpresa(req, env, sa, Number(x[1]));
   if ((x = p.match(/^\/api\/super\/empresas\/(\d+)\/senha$/)) && m === 'POST') return superRedefinirSenha(req, env, Number(x[1]));
   if ((x = p.match(/^\/api\/super\/empresas\/(\d+)\/suporte$/)) && m === 'POST') return superSuporte(req, env, sa, Number(x[1]));
   if (p === '/api/super/acessos' && m === 'GET') {
     const r = await env.DB.prepare(`SELECT a.criado_em, a.motivo, s.nome AS quem, e.nome_fantasia AS empresa, e.codigo FROM acessos_suporte a
-      JOIN superadmins s ON s.id = a.super_id JOIN empresa e ON e.id = a.empresa_id ORDER BY a.id DESC LIMIT 200 /*todas-empresas*/`).all();
+      JOIN superadmins s ON s.id = a.super_id LEFT JOIN empresa e ON e.id = a.empresa_id ORDER BY a.id DESC LIMIT 200 /*todas-empresas*/`).all();
+    r.results.forEach(x => { if (!x.empresa) x.empresa = 'Empresa excluída'; });
     return json(r.results);
   }
   if (p === '/api/super/admins' && m === 'GET') return superListarAdmins(env);
@@ -475,12 +479,12 @@ function normalizarCodigo(v, exigir = true) {
 }
 
 async function superListarEmpresas(env) {
-  const r = await env.DB.prepare(`SELECT e.id, e.codigo, e.nome_fantasia, e.status, e.motivo_bloqueio, e.responsavel, e.contato, e.obs_interna, e.criado_em,
+  const r = await env.DB.prepare(`SELECT e.id, e.codigo, e.nome_fantasia, e.status, e.motivo_bloqueio, e.inativa_em, e.responsavel, e.contato, e.obs_interna, e.criado_em,
       (SELECT COUNT(*) FROM usuarios u WHERE u.empresa_id = e.id AND u.excluido = 0 AND u.ativo = 1) AS usuarios,
       (SELECT COUNT(*) FROM clientes c WHERE c.empresa_id = e.id) AS clientes,
       (SELECT COUNT(*) FROM ordens o WHERE o.empresa_id = e.id AND o.entrada_em >= datetime('now', '-30 days')) AS entradas_30d,
       (SELECT MAX(o.entrada_em) FROM ordens o WHERE o.empresa_id = e.id) AS ultima_entrada
-    FROM empresa e ORDER BY e.status, e.nome_fantasia /*todas-empresas: só contagens, sem dados pessoais*/`).all();
+    FROM empresa e ORDER BY e.inativa_em IS NOT NULL, e.status, e.nome_fantasia /*todas-empresas: só contagens, sem dados pessoais*/`).all();
   return json(r.results);
 }
 
@@ -536,14 +540,71 @@ async function superEditarEmpresa(req, env, id) {
   return superListarEmpresas(env);
 }
 
+// ativa: acesso normal · bloqueada: suspensa (ex.: mensalidade) · inativa: contrato encerrado (pode ser excluída depois)
 async function superStatusEmpresa(req, env, id) {
   const b = await corpo(req);
-  const st = b.status === 'bloqueada' ? 'bloqueada' : 'ativa';
-  const motivo = st === 'bloqueada' ? (String(b.motivo || '').trim().slice(0, 200) || null) : null;
-  const ops = [env.DB.prepare('UPDATE empresa SET status = ?, motivo_bloqueio = ? WHERE id = ? /*todas-empresas*/').bind(st, motivo, id)];
-  if (st === 'bloqueada') ops.push(env.DB.prepare('DELETE FROM sessoes WHERE usuario_id IN (SELECT id FROM usuarios WHERE empresa_id = ?)').bind(id));
+  const st = ['ativa', 'bloqueada', 'inativa'].includes(b.status) ? b.status : 'ativa';
+  const motivo = st === 'ativa' ? null : (String(b.motivo || '').trim().slice(0, 200) || null);
+  const ops = [st === 'inativa'
+    ? env.DB.prepare("UPDATE empresa SET status = 'bloqueada', motivo_bloqueio = ?, inativa_em = datetime('now') WHERE id = ? /*todas-empresas*/").bind(motivo, id)
+    : env.DB.prepare('UPDATE empresa SET status = ?, motivo_bloqueio = ?, inativa_em = NULL WHERE id = ? /*todas-empresas*/').bind(st, motivo, id)];
+  if (st !== 'ativa') ops.push(env.DB.prepare('DELETE FROM sessoes WHERE usuario_id IN (SELECT id FROM usuarios WHERE empresa_id = ?)').bind(id));
   const r = await env.DB.batch(ops);
   if (!r[0].meta.changes) throw erro(404, 'Empresa não encontrada.');
+  return superListarEmpresas(env);
+}
+
+// Backup completo de uma empresa (para devolver os dados a ela ao encerrar o contrato). Fica registrado para a empresa.
+async function superBackupEmpresa(env, sa, id) {
+  const e = await env.DB.prepare('SELECT id FROM empresa WHERE id = ? /*todas-empresas*/').bind(id).first();
+  if (!e) throw erro(404, 'Empresa não encontrada.');
+  await env.DB.prepare('INSERT INTO acessos_suporte (super_id, empresa_id, motivo) VALUES (?, ?, ?) /*todas-empresas*/')
+    .bind(sa.id, id, 'Backup completo baixado pelo dono do sistema').run();
+  return backup(comEmpresa(env, id));
+}
+
+// Excluir de vez: só empresa inativa, e confirmando o código. Apaga banco e arquivos (fotos, comprovantes, logo).
+async function superExcluirEmpresa(req, env, sa, id) {
+  const b = await corpo(req);
+  const e = await env.DB.prepare('SELECT id, codigo, nome_fantasia, inativa_em, logo_key FROM empresa WHERE id = ? /*todas-empresas*/').bind(id).first();
+  if (!e) throw erro(404, 'Empresa não encontrada.');
+  if (!e.inativa_em) throw erro(409, 'Inative a empresa antes de excluir.');
+  if (String(b.confirmar || '').trim().toLowerCase() !== e.codigo) throw erro(400, `Para confirmar, digite exatamente o código: ${e.codigo}`);
+
+  // 1) arquivos no R2: os caminhos guardados no banco + tudo que estiver nas pastas da empresa
+  if (env.ARQUIVOS) {
+    const [f, fe, l] = await env.DB.batch([
+      env.DB.prepare('SELECT arquivo_key AS k FROM fotos WHERE empresa_id = ?').bind(id),
+      env.DB.prepare('SELECT arquivo_key AS k FROM fotos_entrega WHERE empresa_id = ?').bind(id),
+      env.DB.prepare('SELECT comprovante_key AS k FROM lancamentos WHERE empresa_id = ? AND comprovante_key IS NOT NULL').bind(id)
+    ]);
+    const chaves = new Set([...f.results, ...fe.results, ...l.results].map(x => x.k));
+    if (e.logo_key) chaves.add(e.logo_key);
+    for (const prefixo of [`e${id}/`, `empresa-${id}/`]) {
+      let cursor;
+      do {
+        const lista = await env.ARQUIVOS.list({ prefix: prefixo, cursor });
+        lista.objects.forEach(o => chaves.add(o.key));
+        cursor = lista.truncated ? lista.cursor : undefined;
+      } while (cursor);
+    }
+    const todas = [...chaves];
+    for (let i = 0; i < todas.length; i += 1000) await env.ARQUIVOS.delete(todas.slice(i, i + 1000));
+  }
+
+  // 2) banco: das tabelas "filhas" para as "mães" (por causa das chaves estrangeiras)
+  const tabelas = ['fotos', 'fotos_entrega', 'avarias', 'orcamento_itens', 'lancamentos', 'orcamentos', 'ordens',
+    'movimentos_estoque', 'produtos', 'veiculos', 'clientes', 'servicos'];
+  await env.DB.batch([
+    ...tabelas.map(t => env.DB.prepare(`DELETE FROM ${t} WHERE empresa_id = ?`).bind(id)),
+    env.DB.prepare('DELETE FROM sessoes WHERE usuario_id IN (SELECT id FROM usuarios WHERE empresa_id = ?)').bind(id),
+    env.DB.prepare("DELETE FROM tentativas_login WHERE usuario LIKE ? /*todas-empresas*/").bind(e.codigo + ':%'),
+    env.DB.prepare('DELETE FROM usuarios WHERE empresa_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM config WHERE empresa_id = ?').bind(id),
+    env.DB.prepare('INSERT INTO acessos_suporte (super_id, empresa_id, motivo) VALUES (?, ?, ?) /*todas-empresas*/')
+      .bind(sa.id, id, `Empresa excluída: ${e.nome_fantasia} (${e.codigo})`),
+    env.DB.prepare('DELETE FROM empresa WHERE id = ? /*todas-empresas*/').bind(id)
+  ]);
   return superListarEmpresas(env);
 }
 

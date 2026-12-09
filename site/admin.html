@@ -26,7 +26,8 @@
   <script src="js/api.js"></script>
   <script>
     const raiz = document.getElementById('raiz');
-    let empresas = [], eu = null;
+    let empresas = [], eu = null, filtroSituacao = 'todas';
+    const situacao = (e) => e.inativa_em ? 'inativa' : e.status;
 
     // ---------- janela com formulário ----------
     // campos: [{ nome, rotulo, tipo, valor, obrigatorio, dica, max }]
@@ -134,6 +135,7 @@
           el('div', { class: 'acoes', style: 'justify-content:space-between' }, el('h2', { style: 'margin:0' }, 'Empresas'),
             el('div', { class: 'acoes' }, el('input', { type: 'search', id: 'filtro', placeholder: 'Buscar empresa', style: 'width:220px', oninput: desenharEmpresas, 'aria-label': 'Buscar empresa' }),
               el('button', { class: 'botao', type: 'button', onclick: novaEmpresa }, '+ Nova empresa'))),
+          el('div', { class: 'chips', id: 'situacoes' }),
           el('div', { class: 'lista-empresas', id: 'empresas' }),
           el('section', { class: 'card' }, el('h2', {}, 'Acessos de suporte'),
             el('p', { class: 'dica', style: 'font-size:14px;margin:-6px 0 12px' }, 'Cada vez que alguém do sistema entra numa empresa. A empresa também vê esse registro.'), el('div', { id: 'acessos' })),
@@ -149,10 +151,11 @@
 
     async function carregarEmpresas(lista) {
       empresas = lista || await API.req('/api/super/empresas');
-      const ativas = empresas.filter(e => e.status === 'ativa').length;
+      const conta = (st) => empresas.filter(e => situacao(e) === st).length;
       document.getElementById('numeros').replaceChildren(
-        numero('Empresas ativas', String(ativas), '#15803D'),
-        numero('Bloqueadas', String(empresas.length - ativas), empresas.length - ativas ? '#B91C1C' : null),
+        numero('Empresas ativas', String(conta('ativa')), '#15803D'),
+        numero('Bloqueadas', String(conta('bloqueada')), conta('bloqueada') ? '#B91C1C' : null),
+        numero('Inativas', String(conta('inativa')), conta('inativa') ? '#6B7280' : null),
         numero('Entradas de veículo (30 dias)', String(empresas.reduce((a, e) => a + e.entradas_30d, 0))),
         numero('Usuários ativos', String(empresas.reduce((a, e) => a + e.usuarios, 0))));
       desenharEmpresas();
@@ -160,18 +163,30 @@
 
     function desenharEmpresas() {
       const q = (document.getElementById('filtro').value || '').toLowerCase();
-      const lista = empresas.filter(e => !q || [e.nome_fantasia, e.codigo, e.responsavel, e.contato].join(' ').toLowerCase().includes(q));
+      document.getElementById('situacoes').replaceChildren(...[['todas', 'Todas'], ['ativa', 'Ativas'], ['bloqueada', 'Bloqueadas'], ['inativa', 'Inativas']].map(([v, t]) =>
+        el('button', { type: 'button', class: 'chip' + (filtroSituacao === v ? ' on' : ''), style: 'padding:6px 12px;min-height:32px', onclick: () => { filtroSituacao = v; desenharEmpresas(); } }, t)));
+      const lista = empresas.filter(e => (filtroSituacao === 'todas' || situacao(e) === filtroSituacao) &&
+        (!q || [e.nome_fantasia, e.codigo, e.responsavel, e.contato].join(' ').toLowerCase().includes(q)));
       document.getElementById('empresas').replaceChildren(...(lista.length ? lista.map(cardEmpresa) : [el('div', { class: 'card vazio' }, empresas.length ? 'Nenhuma empresa encontrada.' : 'Nenhuma empresa ainda. Clique em "+ Nova empresa".')]));
     }
 
     function cardEmpresa(e) {
-      const bloq = e.status === 'bloqueada';
-      return el('section', { class: 'card empresa-card', style: bloq ? 'border-color:#FCA5A5' : '' },
+      const sit = situacao(e);
+      const ROTULO = { ativa: ['Ativa', 'pronto'], bloqueada: ['Bloqueada', 'cancelado'], inativa: ['Inativa', 'fila'] };
+      const btn = (t, f, cls = 'sec') => el('button', { class: 'botao peq ' + cls, type: 'button', onclick: f }, t);
+      const acoes = sit === 'inativa'
+        ? [btn('Reativar', () => mudarSituacao(e, 'ativa'), ''), btn('Baixar backup', () => backupEmpresa(e)), btn('Excluir de vez', () => excluirEmpresa(e), 'perigo')]
+        : [btn('Copiar link', () => copiar(linkAcesso(e.codigo))), btn('Editar', () => editarEmpresa(e)), btn('Senhas', () => usuariosEmpresa(e)),
+           btn('Entrar como suporte', () => suporte(e)),
+           sit === 'bloqueada' ? btn('Liberar', () => mudarSituacao(e, 'ativa'), '') : btn('Bloquear', () => mudarSituacao(e, 'bloqueada'), 'perigo'),
+           btn('Inativar', () => mudarSituacao(e, 'inativa'))];
+      return el('section', { class: 'card empresa-card', style: sit === 'bloqueada' ? 'border-color:#FCA5A5' : sit === 'inativa' ? 'opacity:.8;background:#F9FAFB' : '' },
         el('div', { class: 'acoes', style: 'justify-content:space-between;flex-wrap:nowrap' },
           el('div', { style: 'min-width:0' }, el('h3', { style: 'margin:0;font-size:17px' }, e.nome_fantasia),
             el('div', { class: 'dica' }, 'código ', el('b', {}, e.codigo))),
-          el('span', { class: 'st ' + (bloq ? 'cancelado' : 'pronto') }, bloq ? 'Bloqueada' : 'Ativa')),
-        bloq && e.motivo_bloqueio ? el('div', { class: 'dica', style: 'color:#B91C1C' }, 'Motivo: ' + e.motivo_bloqueio) : null,
+          el('span', { class: 'st ' + ROTULO[sit][1] }, ROTULO[sit][0])),
+        sit === 'inativa' ? el('div', { class: 'dica' }, 'Inativa desde ' + dataBR(e.inativa_em) + (e.motivo_bloqueio ? ' · ' + e.motivo_bloqueio : ''))
+          : sit === 'bloqueada' && e.motivo_bloqueio ? el('div', { class: 'dica', style: 'color:#B91C1C' }, 'Motivo: ' + e.motivo_bloqueio) : null,
         (e.responsavel || e.contato) ? el('div', { style: 'font-size:14px' }, [e.responsavel, e.contato].filter(Boolean).join(' · ')) : null,
         e.obs_interna ? el('div', { class: 'dica', style: 'font-style:italic' }, e.obs_interna) : null,
         el('div', { class: 'numeros' },
@@ -179,12 +194,28 @@
           el('span', {}, el('b', {}, String(e.entradas_30d)), 'entradas/30d'),
           el('span', {}, el('b', {}, e.ultima_entrada ? dataBR(e.ultima_entrada) : '—'), 'última entrada')),
         el('div', { class: 'dica' }, 'Desde ' + dataBR(e.criado_em)),
-        el('div', { class: 'acoes', style: 'gap:6px' },
-          el('button', { class: 'botao sec peq', type: 'button', onclick: () => copiar(linkAcesso(e.codigo)) }, 'Copiar link'),
-          el('button', { class: 'botao sec peq', type: 'button', onclick: () => editarEmpresa(e) }, 'Editar'),
-          el('button', { class: 'botao sec peq', type: 'button', onclick: () => usuariosEmpresa(e) }, 'Senhas'),
-          el('button', { class: 'botao sec peq', type: 'button', onclick: () => suporte(e) }, 'Entrar como suporte'),
-          el('button', { class: 'botao peq' + (bloq ? '' : ' perigo'), type: 'button', onclick: () => alternarBloqueio(e) }, bloq ? 'Liberar' : 'Bloquear')));
+        el('div', { class: 'acoes', style: 'gap:6px' }, ...acoes));
+    }
+
+    async function backupEmpresa(e) {
+      if (!(await confirmar(`Baixar todos os dados de ${e.nome_fantasia}? O arquivo tem dados pessoais dos clientes dela: entregue para a empresa e não guarde cópia sem necessidade. O download fica registrado para a empresa.`, { titulo: 'Baixar backup da empresa', botao: 'Baixar' }))) return;
+      try {
+        const r = await fetch(window.API_URL + `/api/super/empresas/${e.id}/backup`, { headers: { Authorization: 'Bearer ' + API.tokenSuper() } });
+        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).erro || 'Não foi possível baixar.');
+        salvarBlob(await r.blob(), `backup-${e.codigo}-${hojeISO()}.json`);
+        carregarAcessos();
+      } catch (er) { erroGeral(er); }
+    }
+
+    async function excluirEmpresa(e) {
+      const lista = await formularioAteDarCerto('Excluir ' + e.nome_fantasia + ' de vez', [
+        { nome: 'confirmar', rotulo: `Para confirmar, digite o código: ${e.codigo}`, obrigatorio: true, max: 30 }
+      ], (v) => {
+        if (v.confirmar.toLowerCase() !== e.codigo) throw new Error('O código digitado não confere.');
+        return API.req('/api/super/empresas/' + e.id, { metodo: 'DELETE', corpo: v });
+      }, { botao: 'Excluir tudo', perigo: true,
+        texto: `Apaga para sempre: ${e.usuarios} usuário(s), ${e.clientes} cliente(s), veículos, entradas, orçamentos, financeiro, fotos e comprovantes. Os links já enviados aos clientes param de funcionar. NÃO dá para desfazer. Se ainda não baixou o backup, volte e clique em "Baixar backup".` });
+      if (lista) { carregarEmpresas(lista); carregarAcessos(); mostrarMsg(document.getElementById('msg'), `${e.nome_fantasia} foi excluída.`, 'ok'); }
     }
 
     async function copiar(t) {
@@ -235,16 +266,25 @@
       if (lista) carregarEmpresas(lista);
     }
 
-    async function alternarBloqueio(e) {
-      if (e.status === 'bloqueada') {
-        if (!(await confirmar(`Liberar o acesso de ${e.nome_fantasia}?`, { titulo: 'Liberar empresa', botao: 'Sim, liberar' }))) return;
-        try { carregarEmpresas(await API.req(`/api/super/empresas/${e.id}/status`, { metodo: 'POST', corpo: { status: 'ativa' } })); } catch (er) { erroGeral(er); }
-        return;
-      }
-      const lista = await formularioAteDarCerto('Bloquear ' + e.nome_fantasia, [
-        { nome: 'motivo', rotulo: 'Motivo (aparece para a empresa ao tentar entrar)', valor: 'mensalidade em atraso', max: 200 }
-      ], (v) => API.req(`/api/super/empresas/${e.id}/status`, { metodo: 'POST', corpo: { status: 'bloqueada', motivo: v.motivo } }),
-      { botao: 'Bloquear agora', perigo: true, texto: 'Todos da empresa saem do sistema na hora. Os dados continuam guardados e os links já enviados aos clientes (orçamento e entrega) continuam funcionando.' });
+    async function mudarSituacao(e, st) {
+      const envia = (motivo) => API.req(`/api/super/empresas/${e.id}/status`, { metodo: 'POST', corpo: { status: st, motivo } });
+      let lista = null;
+      try {
+        if (st === 'ativa') {
+          if (!(await confirmar(`Liberar o acesso de ${e.nome_fantasia}?`, { titulo: situacao(e) === 'inativa' ? 'Reativar empresa' : 'Liberar empresa', botao: 'Sim, liberar' }))) return;
+          lista = await envia();
+        } else if (st === 'bloqueada') {
+          lista = await formularioAteDarCerto('Bloquear ' + e.nome_fantasia, [
+            { nome: 'motivo', rotulo: 'Motivo (aparece para a empresa ao tentar entrar)', valor: 'mensalidade em atraso', max: 200 }
+          ], (v) => envia(v.motivo), { botao: 'Bloquear agora', perigo: true,
+            texto: 'Todos da empresa saem do sistema na hora. Os dados continuam guardados e os links já enviados aos clientes (orçamento e entrega) continuam funcionando.' });
+        } else {
+          lista = await formularioAteDarCerto('Inativar ' + e.nome_fantasia, [
+            { nome: 'motivo', rotulo: 'Motivo (só você vê)', valor: 'contrato encerrado', max: 200 }
+          ], (v) => envia(v.motivo), { botao: 'Inativar', perigo: true,
+            texto: 'Use quando a empresa deixou de ser cliente. Ninguém dela entra mais ("conta inativa"), mas os dados ficam guardados: dá para reativar, baixar o backup ou excluir de vez depois.' });
+        }
+      } catch (er) { erroGeral(er); }
       if (lista) carregarEmpresas(lista);
     }
 
