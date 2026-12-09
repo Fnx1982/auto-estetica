@@ -1,18 +1,19 @@
 // ============================================================
-// Auto Estética — API (Cloudflare Worker) — etapa 2
-// Login, empresa, colaboradores, serviços/promoções, clientes/veículos,
-// entrada de veículo com avarias e fotos, pátio, orçamentos e estoque.
+// Auto Estética — API (Cloudflare Worker) — várias empresas
+// Cada empresa só enxerga os próprios dados: TODA consulta filtra por empresa_id.
+// O painel do dono do sistema (/api/super/...) gerencia as empresas, mas não lista dados de clientes.
 // Vínculos (Settings > Bindings):
 //   DB        -> banco D1 "auto-estetica-db"            (obrigatório)
-//   ARQUIVOS  -> bucket R2 "auto-estetica-arquivos"     (para a logo)
+//   ARQUIVOS  -> bucket R2 "auto-estetica-arquivos"     (logo, fotos, comprovantes)
 // Variáveis (Settings > Variables and Secrets):
 //   ALLOWED_ORIGIN    -> endereço do site (ex.: https://auto-estetica.pages.dev)
-//   CHAVE_INSTALACAO  -> (Secret) senha usada só no primeiro acesso
+//   CHAVE_INSTALACAO  -> (Secret) senha usada só para criar o primeiro dono do sistema
 // ============================================================
 
 const MAX_TENTATIVAS = 5;      // erros de senha antes de bloquear
 const BLOQUEIO_MIN = 15;       // minutos de bloqueio
 const SESSAO_DIAS = 7;         // validade do login
+const SUPORTE_HORAS = 2;       // validade do acesso de suporte
 const LOGO_MAX_BYTES = 2 * 1024 * 1024;
 const PBKDF2_ITER = 100000;    // máximo aceito pelo Workers
 
@@ -31,10 +32,10 @@ export default {
       res = await rotear(req, env);
     } catch (e) {
       if (e && e.status) {
-        res = json({ erro: e.message }, e.status);
+        res = json({ erro: e.message, codigo: e.codigo || undefined }, e.status);
       } else if (String(e && e.message).includes('no such table') || String(e && e.message).includes('no such column')) {
         console.error(e);
-        res = json({ erro: 'Banco de dados desatualizado: rode o arquivo banco/schema.sql no Console do D1.' }, 500);
+        res = json({ erro: 'Banco de dados desatualizado: rode os arquivos da pasta banco no Console do D1.' }, 500);
       } else {
         console.error(e);
         res = json({ erro: 'Erro interno no servidor.' }, 500);
@@ -45,16 +46,26 @@ export default {
   }
 };
 
+// "env" com a empresa da requisição. Todas as funções usam env.E nas consultas.
+function comEmpresa(env, empresaId) {
+  if (!Number.isInteger(empresaId) || empresaId <= 0) throw erro(500, 'Empresa inválida.');
+  const e = Object.create(env);
+  e.E = empresaId;
+  return e;
+}
+
 // ---------------- Rotas ----------------
 async function rotear(req, env) {
   const url = new URL(req.url);
   const p = url.pathname.replace(/\/+$/, '') || '/';
   const m = req.method;
 
-  if (p === '/api/status' && m === 'GET') return status(env);
-  if (p === '/api/setup' && m === 'POST') return setup(req, env);
+  if (p === '/api/status' && m === 'GET') return status(env, url.searchParams.get('e'));
   if (p === '/api/login' && m === 'POST') return login(req, env);
   if (p.startsWith('/api/arquivos/') && m === 'GET') return arquivo(p, env);
+
+  // Painel do dono do sistema
+  if (p.startsWith('/api/super/')) return rotasSuper(req, env, p, m);
 
   // página pública do orçamento (cliente abre pelo link do WhatsApp, sem login)
   const pub = p.match(/^\/api\/publico\/orcamentos\/([a-f0-9]{48})(?:\/(resposta|fotos\/(\d+)))?$/);
@@ -73,97 +84,106 @@ async function rotear(req, env) {
   }
 
   const eu = await autenticar(req, env);
-  const r = await rotasGestao(req, env, eu, p, m);
+  const envE = comEmpresa(env, eu.empresa_id);
+  const r = await rotasGestao(req, envE, eu, p, m);
   if (r) return r;
 
-  if (p === '/api/logout' && m === 'POST') return logout(eu, env);
-  if (p === '/api/me' && m === 'GET') return json({ usuario: publico(eu), empresa: await lerEmpresa(env) });
+  if (p === '/api/logout' && m === 'POST') return logout(eu, envE);
+  if (p === '/api/me' && m === 'GET') {
+    return json({ usuario: publico(eu), empresa: await lerEmpresa(envE), suporte: eu.suporte_por ? { nome: eu.suporte_nome } : null });
+  }
 
-  if (p === '/api/empresa' && m === 'GET') return json(await lerEmpresa(env));
-  if (p === '/api/empresa' && m === 'PUT') { exigirAdmin(eu); return salvarEmpresa(req, env); }
-  if (p === '/api/empresa/logo' && m === 'POST') { exigirAdmin(eu); return enviarLogo(req, env); }
-  if (p === '/api/empresa/logo' && m === 'DELETE') { exigirAdmin(eu); return removerLogo(env); }
+  if (p === '/api/empresa' && m === 'GET') return json(await lerEmpresa(envE));
+  if (p === '/api/empresa' && m === 'PUT') { exigirAdmin(eu); return salvarEmpresa(req, envE); }
+  if (p === '/api/empresa/logo' && m === 'POST') { exigirAdmin(eu); return enviarLogo(req, envE); }
+  if (p === '/api/empresa/logo' && m === 'DELETE') { exigirAdmin(eu); return removerLogo(envE); }
+  if (p === '/api/suporte/acessos' && m === 'GET') { exigirAdmin(eu); return acessosDaEmpresa(envE); }
 
-  if (p === '/api/usuarios' && m === 'GET') { exigirAdmin(eu); return listarUsuarios(env); }
-  if (p === '/api/usuarios' && m === 'POST') { exigirAdmin(eu); return criarUsuario(req, env); }
-  const mx = p.match(/^\/api\/usuarios\/(\d+)$/);
-  if (mx && m === 'DELETE') { exigirAdmin(eu); return excluirUsuario(env, eu, Number(mx[1])); }
+  if (p === '/api/usuarios' && m === 'GET') { exigirAdmin(eu); return listarUsuarios(envE); }
+  if (p === '/api/usuarios' && m === 'POST') { exigirAdmin(eu); return criarUsuario(req, envE); }
   const mu = p.match(/^\/api\/usuarios\/(\d+)$/);
-  if (mu && m === 'PUT') { exigirAdmin(eu); return editarUsuario(req, env, eu, Number(mu[1])); }
+  if (mu && m === 'DELETE') { exigirAdmin(eu); return excluirUsuario(envE, eu, Number(mu[1])); }
+  if (mu && m === 'PUT') { exigirAdmin(eu); return editarUsuario(req, envE, eu, Number(mu[1])); }
 
   throw erro(404, 'Rota não encontrada.');
 }
 
-// ---------------- Instalação / status ----------------
-async function status(env) {
-  const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM usuarios WHERE papel = 'admin'").first();
-  const e = await lerEmpresa(env);
-  return json({
-    configurado: r.n > 0,
-    empresa: { nome_fantasia: e.nome_fantasia, cor_principal: e.cor_principal, logo_key: e.logo_key, razao_social: e.razao_social,
-      documento: e.documento, endereco: e.endereco, whatsapp: e.whatsapp, email_privacidade: e.email_privacidade }
-  });
-}
-
-async function setup(req, env) {
-  const b = await corpo(req);
-  if (!env.CHAVE_INSTALACAO) throw erro(500, 'Configure o secret CHAVE_INSTALACAO no Worker antes do primeiro acesso.');
-  if (!iguais(String(b.chave || ''), env.CHAVE_INSTALACAO)) throw erro(403, 'Chave de instalação incorreta.');
-  const r = await env.DB.prepare('SELECT COUNT(*) AS n FROM usuarios').first();
-  if (r.n > 0) throw erro(409, 'O sistema já foi configurado.');
-
-  const nome = texto(b.nome, 80, 'Nome');
-  const usuario = validarUsuario(b.usuario);
-  validarSenha(b.senha);
-  const empresaNome = texto(b.empresa_nome, 80, 'Nome da empresa');
-
-  await env.DB.batch([
-    env.DB.prepare("UPDATE empresa SET nome_fantasia = ?, atualizado_em = datetime('now') WHERE id = 1").bind(empresaNome),
-    env.DB.prepare("INSERT INTO usuarios (nome, usuario, senha_hash, papel) VALUES (?, ?, ?, 'admin')")
-      .bind(nome, usuario, await gerarHash(b.senha))
+// ---------------- Status (tela de login) ----------------
+async function status(env, codigo) {
+  const [sup, emp] = await env.DB.batch([
+    env.DB.prepare('SELECT COUNT(*) AS n FROM superadmins /*todas-empresas*/'),
+    env.DB.prepare('SELECT COUNT(*) AS n FROM empresa /*todas-empresas*/')
   ]);
-  return json({ ok: true }, 201);
+  let empresa = null;
+  const cod = normalizarCodigo(codigo, false);
+  if (cod) {
+    const e = await env.DB.prepare('SELECT * FROM empresa WHERE codigo = ? /*todas-empresas: só a marca pública*/').bind(cod).first();
+    if (e) empresa = { codigo: e.codigo, nome_fantasia: e.nome_fantasia, cor_principal: e.cor_principal, logo_key: e.logo_key, razao_social: e.razao_social,
+      documento: e.documento, endereco: e.endereco, whatsapp: e.whatsapp, email_privacidade: e.email_privacidade };
+  }
+  return json({ configurado: sup.results[0].n > 0, tem_empresas: emp.results[0].n > 0, empresa });
 }
 
-// ---------------- Login / sessão ----------------
-async function login(req, env) {
-  const b = await corpo(req);
-  const usuario = String(b.usuario || '').trim().toLowerCase();
-  const senha = String(b.senha || '');
-  if (!usuario || !senha) throw erro(400, 'Informe usuário e senha.');
-
+// ---------------- Login / sessão das empresas ----------------
+async function verificarBloqueioLogin(env, chave) {
+  const t = await env.DB.prepare('SELECT falhas, bloqueado_ate FROM tentativas_login WHERE usuario = ?').bind(chave).first();
   const agora = Date.now();
-  const t = await env.DB.prepare('SELECT falhas, bloqueado_ate FROM tentativas_login WHERE usuario = ?').bind(usuario).first();
   if (t && t.bloqueado_ate > agora) {
     const min = Math.ceil((t.bloqueado_ate - agora) / 60000);
     throw erro(429, `Muitas tentativas. Tente novamente em ${min} minuto(s).`);
   }
+  return t;
+}
 
-  const u = await env.DB.prepare('SELECT * FROM usuarios WHERE usuario = ?').bind(usuario).first();
+async function registrarFalha(env, chave, t) {
+  const anteriores = t && t.bloqueado_ate === 0 ? t.falhas : 0;
+  const falhas = anteriores + 1;
+  const bloqueia = falhas >= MAX_TENTATIVAS;
+  await env.DB.prepare(
+    `INSERT INTO tentativas_login (usuario, falhas, bloqueado_ate) VALUES (?, ?, ?)
+     ON CONFLICT(usuario) DO UPDATE SET falhas = excluded.falhas, bloqueado_ate = excluded.bloqueado_ate`
+  ).bind(chave, bloqueia ? 0 : falhas, bloqueia ? Date.now() + BLOQUEIO_MIN * 60000 : 0).run();
+  if (bloqueia) throw erro(429, `Muitas tentativas. Login bloqueado por ${BLOQUEIO_MIN} minutos.`);
+  return MAX_TENTATIVAS - falhas;
+}
+
+async function login(req, env) {
+  const b = await corpo(req);
+  const codigo = normalizarCodigo(b.codigo, false);
+  const usuario = String(b.usuario || '').trim().toLowerCase();
+  const senha = String(b.senha || '');
+  if (!codigo) throw erro(400, 'Informe o código da empresa.');
+  if (!usuario || !senha) throw erro(400, 'Informe usuário e senha.');
+  const chave = `${codigo}:${usuario}`;
+  const t = await verificarBloqueioLogin(env, chave);
+
+  const emp = await env.DB.prepare('SELECT id, status, motivo_bloqueio FROM empresa WHERE codigo = ? /*todas-empresas: login*/').bind(codigo).first();
+  const u = emp ? await env.DB.prepare('SELECT * FROM usuarios WHERE usuario = ? AND empresa_id = ?').bind(`${emp.id}:${usuario}`, emp.id).first() : null;
   // mesmo sem usuário, calcula um hash para não revelar quem existe pelo tempo de resposta
   const ok = u ? await verificarSenha(senha, u.senha_hash) : (await gerarHash(senha), false);
 
   if (!ok || !u.ativo) {
-    const anteriores = t && t.bloqueado_ate === 0 ? t.falhas : 0;
-    const falhas = anteriores + 1;
-    const bloqueia = falhas >= MAX_TENTATIVAS;
-    await env.DB.prepare(
-      `INSERT INTO tentativas_login (usuario, falhas, bloqueado_ate) VALUES (?, ?, ?)
-       ON CONFLICT(usuario) DO UPDATE SET falhas = excluded.falhas, bloqueado_ate = excluded.bloqueado_ate`
-    ).bind(usuario, bloqueia ? 0 : falhas, bloqueia ? agora + BLOQUEIO_MIN * 60000 : 0).run();
-    if (bloqueia) throw erro(429, `Muitas tentativas. Login bloqueado por ${BLOQUEIO_MIN} minutos.`);
-    if (ok && !u.ativo) throw erro(403, 'Usuário desativado. Fale com o administrador.');
-    throw erro(401, `Usuário ou senha inválidos. Restam ${MAX_TENTATIVAS - falhas} tentativa(s).`);
+    const restam = await registrarFalha(env, chave, t);
+    if (ok && !u.ativo) throw erro(403, 'Usuário desativado. Fale com o administrador da empresa.');
+    throw erro(401, `Código da empresa, usuário ou senha inválidos. Restam ${restam} tentativa(s).`);
   }
+  if (emp.status !== 'ativa') throw bloqueada(emp.motivo_bloqueio);
 
   const token = tokenAleatorio();
+  const agora = Date.now();
   await env.DB.batch([
-    env.DB.prepare('DELETE FROM tentativas_login WHERE usuario = ?').bind(usuario),
+    env.DB.prepare('DELETE FROM tentativas_login WHERE usuario = ?').bind(chave),
     env.DB.prepare('DELETE FROM sessoes WHERE expira_em < ?').bind(agora),
     env.DB.prepare('INSERT INTO sessoes (token_hash, usuario_id, expira_em) VALUES (?, ?, ?)')
       .bind(await sha256hex(token), u.id, agora + SESSAO_DIAS * 86400000)
   ]);
-  return json({ token, usuario: publico(u) });
+  return json({ token, usuario: publico(u), codigo });
+}
+
+function bloqueada(motivo) {
+  const e = erro(423, 'O acesso desta empresa está suspenso' + (motivo ? `: ${String(motivo).replace(/[.!]+$/, '')}.` : '.') + ' Fale com o suporte do sistema.');
+  e.codigo = 'empresa_bloqueada';
+  return e;
 }
 
 async function logout(eu, env) {
@@ -171,16 +191,24 @@ async function logout(eu, env) {
   return json({ ok: true });
 }
 
-async function autenticar(req, env) {
+function tokenDoCabecalho(req) {
   const h = req.headers.get('Authorization') || '';
-  const token = h.startsWith('Bearer ') ? h.slice(7).trim() : '';
+  return h.startsWith('Bearer ') ? h.slice(7).trim() : '';
+}
+
+async function autenticar(req, env) {
+  const token = tokenDoCabecalho(req);
   if (!token) throw erro(401, 'Faça login para continuar.');
   const th = await sha256hex(token);
   const s = await env.DB.prepare(
-    `SELECT u.id, u.nome, u.usuario, u.papel, u.ativo, s.expira_em
-     FROM sessoes s JOIN usuarios u ON u.id = s.usuario_id WHERE s.token_hash = ?`
+    `SELECT u.id, u.nome, u.login, u.papel, u.ativo, u.empresa_id, s.expira_em, s.suporte_por,
+       e.codigo, e.status AS empresa_status, e.motivo_bloqueio, sa.nome AS suporte_nome
+     FROM sessoes s JOIN usuarios u ON u.id = s.usuario_id JOIN empresa e ON e.id = u.empresa_id
+     LEFT JOIN superadmins sa ON sa.id = s.suporte_por
+     WHERE s.token_hash = ? /*todas-empresas: a sessão define a empresa*/`
   ).bind(th).first();
   if (!s || s.expira_em < Date.now() || !s.ativo) throw erro(401, 'Sessão expirada. Faça login novamente.');
+  if (s.empresa_status !== 'ativa' && !s.suporte_por) throw bloqueada(s.motivo_bloqueio);
   return { ...s, token_hash: th };
 }
 
@@ -190,7 +218,10 @@ function exigirAdmin(eu) {
 
 // ---------------- Empresa ----------------
 async function lerEmpresa(env) {
-  return await env.DB.prepare('SELECT * FROM empresa WHERE id = 1').first();
+  const e = await env.DB.prepare('SELECT * FROM empresa WHERE id = ?').bind(env.E).first();
+  if (!e) throw erro(404, 'Empresa não encontrada.');
+  const { obs_interna, responsavel, contato, motivo_bloqueio, ...pub } = e; // dados internos do dono do sistema não vão para a empresa
+  return pub;
 }
 
 async function salvarEmpresa(req, env) {
@@ -206,7 +237,7 @@ async function salvarEmpresa(req, env) {
     vals.push(v || null);
   }
   if (!sets.length) throw erro(400, 'Nada para salvar.');
-  await env.DB.prepare(`UPDATE empresa SET ${sets.join(', ')}, atualizado_em = datetime('now') WHERE id = 1`).bind(...vals).run();
+  await env.DB.prepare(`UPDATE empresa SET ${sets.join(', ')}, atualizado_em = datetime('now') WHERE id = ?`).bind(...vals, env.E).run();
   return json(await lerEmpresa(env));
 }
 
@@ -220,9 +251,9 @@ async function enviarLogo(req, env) {
   if (dados.byteLength > LOGO_MAX_BYTES) throw erro(400, 'Logo maior que 2 MB.');
 
   const atual = await lerEmpresa(env);
-  const key = `empresa/logo-${Date.now()}.${tipos[tipo]}`;
+  const key = `empresa-${env.E}/logo-${Date.now()}.${tipos[tipo]}`;
   await env.ARQUIVOS.put(key, dados, { httpMetadata: { contentType: tipo } });
-  await env.DB.prepare("UPDATE empresa SET logo_key = ?, atualizado_em = datetime('now') WHERE id = 1").bind(key).run();
+  await env.DB.prepare("UPDATE empresa SET logo_key = ?, atualizado_em = datetime('now') WHERE id = ?").bind(key, env.E).run();
   if (atual.logo_key) await env.ARQUIVOS.delete(atual.logo_key);
   return json(await lerEmpresa(env));
 }
@@ -230,15 +261,15 @@ async function enviarLogo(req, env) {
 async function removerLogo(env) {
   const atual = await lerEmpresa(env);
   if (atual.logo_key && env.ARQUIVOS) await env.ARQUIVOS.delete(atual.logo_key);
-  await env.DB.prepare("UPDATE empresa SET logo_key = NULL, atualizado_em = datetime('now') WHERE id = 1").run();
+  await env.DB.prepare("UPDATE empresa SET logo_key = NULL, atualizado_em = datetime('now') WHERE id = ?").bind(env.E).run();
   return json(await lerEmpresa(env));
 }
 
+// Logos são públicas (aparecem no login e nos links do cliente). Fotos e comprovantes NÃO passam por aqui.
 async function arquivo(p, env) {
   if (!env.ARQUIVOS) throw erro(404, 'Arquivo não encontrado.');
   const key = decodeURIComponent(p.slice('/api/arquivos/'.length));
-  // por enquanto só a pasta da empresa (logo) é pública
-  if (!key.startsWith('empresa/') || key.includes('..')) throw erro(404, 'Arquivo não encontrado.');
+  if (!/^empresa(-\d+)?\/logo-[\w.-]+$/.test(key)) throw erro(404, 'Arquivo não encontrado.');
   const obj = await env.ARQUIVOS.get(key);
   if (!obj) throw erro(404, 'Arquivo não encontrado.');
   return new Response(obj.body, {
@@ -250,32 +281,45 @@ async function arquivo(p, env) {
   });
 }
 
-// ---------------- Usuários ----------------
+async function acessosDaEmpresa(env) {
+  const r = await env.DB.prepare(`SELECT a.criado_em, a.motivo, s.nome FROM acessos_suporte a JOIN superadmins s ON s.id = a.super_id
+    WHERE a.empresa_id = ? ORDER BY a.id DESC LIMIT 50`).bind(env.E).all();
+  return json(r.results);
+}
+
+// ---------------- Usuários da empresa ----------------
 async function listarUsuarios(env) {
-  const r = await env.DB.prepare('SELECT id, nome, usuario, papel, ativo, criado_em, salario, comissao_tipo, comissao_valor FROM usuarios WHERE excluido = 0 ORDER BY ativo DESC, nome').all();
+  const r = await env.DB.prepare(`SELECT id, nome, login AS usuario, papel, ativo, criado_em, salario, comissao_tipo, comissao_valor
+    FROM usuarios WHERE empresa_id = ? AND excluido = 0 ORDER BY ativo DESC, nome`).bind(env.E).all();
   return json(r.results);
 }
 
 async function criarUsuario(req, env) {
   const b = await corpo(req);
   const nome = texto(b.nome, 80, 'Nome');
-  const usuario = validarUsuario(b.usuario);
+  const login = validarUsuario(b.usuario);
   validarSenha(b.senha);
   const papel = b.papel === 'admin' ? 'admin' : 'colaborador';
   const pg = dadosPagamento(b);
+  await inserirUsuario(env, { nome, login, senha: b.senha, papel, ...pg });
+  return listarUsuarios(env);
+}
+
+async function inserirUsuario(env, u) {
   try {
-    await env.DB.prepare('INSERT INTO usuarios (nome, usuario, senha_hash, papel, salario, comissao_tipo, comissao_valor) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .bind(nome, usuario, await gerarHash(b.senha), papel, pg.salario, pg.comissao_tipo, pg.comissao_valor).run();
+    const r = await env.DB.prepare(`INSERT INTO usuarios (empresa_id, nome, usuario, login, senha_hash, papel, salario, comissao_tipo, comissao_valor)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(env.E, u.nome, `${env.E}:${u.login}`, u.login, await gerarHash(u.senha), u.papel, u.salario || 0, u.comissao_tipo || 'percentual', u.comissao_valor || 0).run();
+    return r.meta.last_row_id;
   } catch (e) {
-    if (String(e.message).includes('UNIQUE')) throw erro(409, 'Já existe alguém com esse usuário.');
+    if (String(e.message).includes('UNIQUE')) throw erro(409, 'Já existe alguém com esse usuário nesta empresa.');
     throw e;
   }
-  return listarUsuarios(env);
 }
 
 async function editarUsuario(req, env, eu, id) {
   const b = await corpo(req);
-  const alvo = await env.DB.prepare('SELECT * FROM usuarios WHERE id = ?').bind(id).first();
+  const alvo = await env.DB.prepare('SELECT * FROM usuarios WHERE id = ? AND empresa_id = ? AND excluido = 0').bind(id, env.E).first();
   if (!alvo) throw erro(404, 'Usuário não encontrado.');
   const proprio = alvo.id === eu.id;
 
@@ -304,9 +348,9 @@ async function editarUsuario(req, env, eu, id) {
   }
   if (!sets.length) throw erro(400, 'Nada para salvar.');
 
-  const ops = [env.DB.prepare(`UPDATE usuarios SET ${sets.join(', ')} WHERE id = ?`).bind(...vals, id)];
-  if (derrubarSessoes) ops.push(env.DB.prepare('DELETE FROM sessoes WHERE usuario_id = ?').bind(id));
-  if (b.senha) ops.push(env.DB.prepare('DELETE FROM tentativas_login WHERE usuario = ?').bind(alvo.usuario));
+  const ops = [env.DB.prepare(`UPDATE usuarios SET ${sets.join(', ')} WHERE id = ? AND empresa_id = ?`).bind(...vals, id, env.E)];
+  if (derrubarSessoes) ops.push(env.DB.prepare('DELETE FROM sessoes WHERE usuario_id = ? AND suporte_por IS NULL').bind(id));
+  if (b.senha) ops.push(env.DB.prepare('DELETE FROM tentativas_login WHERE usuario = ?').bind(`${eu.codigo}:${alvo.login}`));
   await env.DB.batch(ops);
   return listarUsuarios(env);
 }
@@ -322,17 +366,260 @@ function dadosPagamento(b) {
 // Excluir colaborador: some da lista e perde o acesso, mas o histórico (entradas, comissões) continua com o nome dele
 async function excluirUsuario(env, eu, id) {
   if (id === eu.id) throw erro(400, 'Você não pode excluir o seu próprio usuário.');
-  const u = await env.DB.prepare('SELECT usuario FROM usuarios WHERE id = ? AND excluido = 0').bind(id).first();
+  const u = await env.DB.prepare('SELECT usuario FROM usuarios WHERE id = ? AND empresa_id = ? AND excluido = 0').bind(id, env.E).first();
   if (!u) throw erro(404, 'Usuário não encontrado.');
   await env.DB.batch([
-    env.DB.prepare("UPDATE usuarios SET excluido = 1, ativo = 0, usuario = ? WHERE id = ?").bind(`${u.usuario}#excluido${id}`, id),
+    env.DB.prepare('UPDATE usuarios SET excluido = 1, ativo = 0, usuario = ? WHERE id = ? AND empresa_id = ?').bind(`${u.usuario}#excluido${id}`, id, env.E),
     env.DB.prepare('DELETE FROM sessoes WHERE usuario_id = ?').bind(id)
   ]);
   return listarUsuarios(env);
 }
 
+// Garante que um colaborador informado pertence à empresa (evita ligar dados a usuário de outra empresa)
+async function colabDaEmpresa(env, v) {
+  if (v === undefined || v === null || v === '') return null;
+  const u = await env.DB.prepare('SELECT id FROM usuarios WHERE id = ? AND empresa_id = ?').bind(Number(v), env.E).first();
+  if (!u) throw erro(400, 'Colaborador inválido.');
+  return u.id;
+}
+
 // ============================================================
-// ETAPA 2 — operação do lava-car
+// PAINEL DO DONO DO SISTEMA (super admin)
+// Gerencia empresas (criar, bloquear, redefinir senha, suporte). Não lista clientes/financeiro de ninguém.
+// Consultas aqui atravessam empresas de propósito e são marcadas com /*todas-empresas*/.
+// ============================================================
+async function rotasSuper(req, env, p, m) {
+  if (p === '/api/super/status' && m === 'GET') {
+    const r = await env.DB.prepare('SELECT COUNT(*) AS n FROM superadmins /*todas-empresas*/').first();
+    return json({ configurado: r.n > 0 });
+  }
+  if (p === '/api/super/setup' && m === 'POST') return superSetup(req, env);
+  if (p === '/api/super/login' && m === 'POST') return superLogin(req, env);
+
+  const sa = await autenticarSuper(req, env);
+  let x;
+  if (p === '/api/super/me' && m === 'GET') return json({ id: sa.id, nome: sa.nome, usuario: sa.usuario });
+  if (p === '/api/super/logout' && m === 'POST') {
+    await env.DB.prepare('DELETE FROM sessoes_super WHERE token_hash = ?').bind(sa.token_hash).run();
+    return json({ ok: true });
+  }
+  if (p === '/api/super/empresas' && m === 'GET') return superListarEmpresas(env);
+  if (p === '/api/super/empresas' && m === 'POST') return superCriarEmpresa(req, env);
+  if ((x = p.match(/^\/api\/super\/empresas\/(\d+)$/)) && m === 'PUT') return superEditarEmpresa(req, env, Number(x[1]));
+  if ((x = p.match(/^\/api\/super\/empresas\/(\d+)\/status$/)) && m === 'POST') return superStatusEmpresa(req, env, Number(x[1]));
+  if ((x = p.match(/^\/api\/super\/empresas\/(\d+)\/usuarios$/)) && m === 'GET') return superUsuariosEmpresa(env, Number(x[1]));
+  if ((x = p.match(/^\/api\/super\/empresas\/(\d+)\/senha$/)) && m === 'POST') return superRedefinirSenha(req, env, Number(x[1]));
+  if ((x = p.match(/^\/api\/super\/empresas\/(\d+)\/suporte$/)) && m === 'POST') return superSuporte(req, env, sa, Number(x[1]));
+  if (p === '/api/super/acessos' && m === 'GET') {
+    const r = await env.DB.prepare(`SELECT a.criado_em, a.motivo, s.nome AS quem, e.nome_fantasia AS empresa, e.codigo FROM acessos_suporte a
+      JOIN superadmins s ON s.id = a.super_id JOIN empresa e ON e.id = a.empresa_id ORDER BY a.id DESC LIMIT 200 /*todas-empresas*/`).all();
+    return json(r.results);
+  }
+  if (p === '/api/super/admins' && m === 'GET') return superListarAdmins(env);
+  if (p === '/api/super/admins' && m === 'POST') return superCriarAdmin(req, env);
+  if ((x = p.match(/^\/api\/super\/admins\/(\d+)$/)) && m === 'PUT') return superEditarAdmin(req, env, sa, Number(x[1]));
+  throw erro(404, 'Rota não encontrada.');
+}
+
+async function superSetup(req, env) {
+  const b = await corpo(req);
+  if (!env.CHAVE_INSTALACAO) throw erro(500, 'Configure o secret CHAVE_INSTALACAO no Worker antes do primeiro acesso.');
+  if (!iguais(String(b.chave || ''), env.CHAVE_INSTALACAO)) throw erro(403, 'Chave de instalação incorreta.');
+  const r = await env.DB.prepare('SELECT COUNT(*) AS n FROM superadmins /*todas-empresas*/').first();
+  if (r.n > 0) throw erro(409, 'O dono do sistema já foi criado. Entre com o login dele.');
+  const nome = texto(b.nome, 80, 'Nome');
+  const usuario = validarUsuario(b.usuario);
+  validarSenha(b.senha);
+  await env.DB.prepare('INSERT INTO superadmins (nome, usuario, senha_hash) VALUES (?, ?, ?) /*todas-empresas*/').bind(nome, usuario, await gerarHash(b.senha)).run();
+  return json({ ok: true }, 201);
+}
+
+async function superLogin(req, env) {
+  const b = await corpo(req);
+  const usuario = String(b.usuario || '').trim().toLowerCase();
+  const senha = String(b.senha || '');
+  if (!usuario || !senha) throw erro(400, 'Informe usuário e senha.');
+  const chave = `#super:${usuario}`;
+  const t = await verificarBloqueioLogin(env, chave);
+  const s = await env.DB.prepare('SELECT * FROM superadmins WHERE usuario = ? /*todas-empresas*/').bind(usuario).first();
+  const ok = s ? await verificarSenha(senha, s.senha_hash) : (await gerarHash(senha), false);
+  if (!ok || !s.ativo) {
+    const restam = await registrarFalha(env, chave, t);
+    throw erro(401, `Usuário ou senha inválidos. Restam ${restam} tentativa(s).`);
+  }
+  const token = tokenAleatorio();
+  const agora = Date.now();
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM tentativas_login WHERE usuario = ?').bind(chave),
+    env.DB.prepare('DELETE FROM sessoes_super WHERE expira_em < ?').bind(agora),
+    env.DB.prepare('INSERT INTO sessoes_super (token_hash, super_id, expira_em) VALUES (?, ?, ?)').bind(await sha256hex(token), s.id, agora + 86400000) // 1 dia
+  ]);
+  return json({ token, nome: s.nome });
+}
+
+async function autenticarSuper(req, env) {
+  const token = tokenDoCabecalho(req);
+  if (!token) throw erro(401, 'Faça login no painel do sistema.');
+  const th = await sha256hex(token);
+  const s = await env.DB.prepare(`SELECT sa.id, sa.nome, sa.usuario, sa.ativo, ss.expira_em FROM sessoes_super ss JOIN superadmins sa ON sa.id = ss.super_id
+    WHERE ss.token_hash = ? /*todas-empresas*/`).bind(th).first();
+  if (!s || s.expira_em < Date.now() || !s.ativo) throw erro(401, 'Sessão expirada. Faça login no painel do sistema.');
+  return { ...s, token_hash: th };
+}
+
+function normalizarCodigo(v, exigir = true) {
+  const c = String(v || '').trim().toLowerCase();
+  if (!c) { if (exigir) throw erro(400, 'Informe o código da empresa.'); return ''; }
+  if (!/^[a-z0-9-]{3,30}$/.test(c)) { if (exigir) throw erro(400, 'Código da empresa: 3 a 30 caracteres, só letras minúsculas, números e hífen (ex.: lavajato-ze).'); return ''; }
+  return c;
+}
+
+async function superListarEmpresas(env) {
+  const r = await env.DB.prepare(`SELECT e.id, e.codigo, e.nome_fantasia, e.status, e.motivo_bloqueio, e.responsavel, e.contato, e.obs_interna, e.criado_em,
+      (SELECT COUNT(*) FROM usuarios u WHERE u.empresa_id = e.id AND u.excluido = 0 AND u.ativo = 1) AS usuarios,
+      (SELECT COUNT(*) FROM clientes c WHERE c.empresa_id = e.id) AS clientes,
+      (SELECT COUNT(*) FROM ordens o WHERE o.empresa_id = e.id AND o.entrada_em >= datetime('now', '-30 days')) AS entradas_30d,
+      (SELECT MAX(o.entrada_em) FROM ordens o WHERE o.empresa_id = e.id) AS ultima_entrada
+    FROM empresa e ORDER BY e.status, e.nome_fantasia /*todas-empresas: só contagens, sem dados pessoais*/`).all();
+  return json(r.results);
+}
+
+async function superCriarEmpresa(req, env) {
+  const b = await corpo(req);
+  const codigo = normalizarCodigo(b.codigo);
+  const nome = texto(b.nome_fantasia, 80, 'Nome da empresa');
+  const adminNome = texto(b.admin_nome, 80, 'Nome do administrador');
+  const login = validarUsuario(b.admin_usuario);
+  validarSenha(b.admin_senha);
+  let id;
+  try {
+    const r = await env.DB.prepare(`INSERT INTO empresa (codigo, nome_fantasia, responsavel, contato, obs_interna) VALUES (?, ?, ?, ?, ?) /*todas-empresas*/`)
+      .bind(codigo, nome, String(b.responsavel || '').trim().slice(0, 80) || null, String(b.contato || '').trim().slice(0, 120) || null,
+        String(b.obs_interna || '').trim().slice(0, 500) || null).run();
+    id = r.meta.last_row_id;
+  } catch (e) {
+    if (String(e.message).includes('UNIQUE')) throw erro(409, `Já existe uma empresa com o código "${codigo}".`);
+    throw e;
+  }
+  const envE = comEmpresa(env, id);
+  try {
+    await env.DB.prepare('INSERT INTO config (empresa_id) VALUES (?)').bind(id).run();
+    await inserirUsuario(envE, { nome: adminNome, login, senha: b.admin_senha, papel: 'admin' });
+  } catch (e) {
+    // desfaz a empresa pela metade
+    await env.DB.batch([
+      env.DB.prepare('DELETE FROM usuarios WHERE empresa_id = ?').bind(id),
+      env.DB.prepare('DELETE FROM config WHERE empresa_id = ?').bind(id),
+      env.DB.prepare('DELETE FROM empresa WHERE id = ? /*todas-empresas*/').bind(id)
+    ]);
+    throw e;
+  }
+  return superListarEmpresas(env);
+}
+
+async function superEditarEmpresa(req, env, id) {
+  const b = await corpo(req);
+  const sets = [], vals = [];
+  if ('codigo' in b) { sets.push('codigo = ?'); vals.push(normalizarCodigo(b.codigo)); }
+  if ('nome_fantasia' in b) { sets.push('nome_fantasia = ?'); vals.push(texto(b.nome_fantasia, 80, 'Nome da empresa')); }
+  for (const c of ['responsavel', 'contato', 'obs_interna']) {
+    if (c in b) { sets.push(`${c} = ?`); vals.push(String(b[c] || '').trim().slice(0, c === 'obs_interna' ? 500 : 120) || null); }
+  }
+  if (!sets.length) throw erro(400, 'Nada para salvar.');
+  try {
+    const r = await env.DB.prepare(`UPDATE empresa SET ${sets.join(', ')} WHERE id = ? /*todas-empresas*/`).bind(...vals, id).run();
+    if (!r.meta.changes) throw erro(404, 'Empresa não encontrada.');
+  } catch (e) {
+    if (String(e.message).includes('UNIQUE')) throw erro(409, 'Já existe uma empresa com esse código.');
+    throw e;
+  }
+  return superListarEmpresas(env);
+}
+
+async function superStatusEmpresa(req, env, id) {
+  const b = await corpo(req);
+  const st = b.status === 'bloqueada' ? 'bloqueada' : 'ativa';
+  const motivo = st === 'bloqueada' ? (String(b.motivo || '').trim().slice(0, 200) || null) : null;
+  const ops = [env.DB.prepare('UPDATE empresa SET status = ?, motivo_bloqueio = ? WHERE id = ? /*todas-empresas*/').bind(st, motivo, id)];
+  if (st === 'bloqueada') ops.push(env.DB.prepare('DELETE FROM sessoes WHERE usuario_id IN (SELECT id FROM usuarios WHERE empresa_id = ?)').bind(id));
+  const r = await env.DB.batch(ops);
+  if (!r[0].meta.changes) throw erro(404, 'Empresa não encontrada.');
+  return superListarEmpresas(env);
+}
+
+async function superUsuariosEmpresa(env, id) {
+  const r = await env.DB.prepare(`SELECT id, nome, login, papel, ativo FROM usuarios WHERE empresa_id = ? AND excluido = 0 ORDER BY papel, nome`).bind(id).all();
+  return json(r.results);
+}
+
+async function superRedefinirSenha(req, env, empresaId) {
+  const b = await corpo(req);
+  validarSenha(b.senha);
+  const u = await env.DB.prepare('SELECT u.id, u.login, e.codigo FROM usuarios u JOIN empresa e ON e.id = u.empresa_id WHERE u.id = ? AND u.empresa_id = ? AND u.excluido = 0')
+    .bind(Number(b.usuario_id), empresaId).first();
+  if (!u) throw erro(404, 'Usuário não encontrado nesta empresa.');
+  await env.DB.batch([
+    env.DB.prepare('UPDATE usuarios SET senha_hash = ?, ativo = 1 WHERE id = ? AND empresa_id = ?').bind(await gerarHash(b.senha), u.id, empresaId),
+    env.DB.prepare('DELETE FROM sessoes WHERE usuario_id = ?').bind(u.id),
+    env.DB.prepare('DELETE FROM tentativas_login WHERE usuario = ?').bind(`${u.codigo}:${u.login}`)
+  ]);
+  return json({ ok: true });
+}
+
+// Entrar como suporte: abre uma sessão curta como administrador da empresa e deixa registrado (a empresa vê o registro)
+async function superSuporte(req, env, sa, empresaId) {
+  const b = await corpo(req);
+  const motivo = String(b.motivo || '').trim().slice(0, 200);
+  if (motivo.length < 3) throw erro(400, 'Escreva o motivo do acesso (fica registrado e a empresa vê).');
+  const adm = await env.DB.prepare("SELECT id FROM usuarios WHERE empresa_id = ? AND papel = 'admin' AND ativo = 1 AND excluido = 0 ORDER BY id LIMIT 1").bind(empresaId).first();
+  if (!adm) throw erro(409, 'Esta empresa não tem administrador ativo. Redefina a senha de um usuário primeiro.');
+  const e = await env.DB.prepare('SELECT codigo FROM empresa WHERE id = ? /*todas-empresas*/').bind(empresaId).first();
+  const token = tokenAleatorio();
+  await env.DB.batch([
+    env.DB.prepare('INSERT INTO sessoes (token_hash, usuario_id, expira_em, suporte_por) VALUES (?, ?, ?, ?)')
+      .bind(await sha256hex(token), adm.id, Date.now() + SUPORTE_HORAS * 3600000, sa.id),
+    env.DB.prepare('INSERT INTO acessos_suporte (super_id, empresa_id, motivo) VALUES (?, ?, ?) /*todas-empresas*/').bind(sa.id, empresaId, motivo)
+  ]);
+  return json({ token, codigo: e.codigo, horas: SUPORTE_HORAS });
+}
+
+async function superListarAdmins(env) {
+  const r = await env.DB.prepare('SELECT id, nome, usuario, ativo, criado_em FROM superadmins ORDER BY nome /*todas-empresas*/').all();
+  return json(r.results);
+}
+
+async function superCriarAdmin(req, env) {
+  const b = await corpo(req);
+  const nome = texto(b.nome, 80, 'Nome');
+  const usuario = validarUsuario(b.usuario);
+  validarSenha(b.senha);
+  try {
+    await env.DB.prepare('INSERT INTO superadmins (nome, usuario, senha_hash) VALUES (?, ?, ?) /*todas-empresas*/').bind(nome, usuario, await gerarHash(b.senha)).run();
+  } catch (e) {
+    if (String(e.message).includes('UNIQUE')) throw erro(409, 'Já existe alguém com esse usuário.');
+    throw e;
+  }
+  return superListarAdmins(env);
+}
+
+async function superEditarAdmin(req, env, sa, id) {
+  const b = await corpo(req);
+  const sets = [], vals = [];
+  if ('ativo' in b) {
+    if (id === sa.id && !b.ativo) throw erro(400, 'Você não pode desativar o seu próprio acesso.');
+    sets.push('ativo = ?'); vals.push(b.ativo ? 1 : 0);
+  }
+  if (b.senha) { validarSenha(b.senha); sets.push('senha_hash = ?'); vals.push(await gerarHash(b.senha)); }
+  if (!sets.length) throw erro(400, 'Nada para salvar.');
+  const ops = [env.DB.prepare(`UPDATE superadmins SET ${sets.join(', ')} WHERE id = ? /*todas-empresas*/`).bind(...vals, id)];
+  if (('ativo' in b && !b.ativo) || (b.senha && id !== sa.id)) ops.push(env.DB.prepare('DELETE FROM sessoes_super WHERE super_id = ?').bind(id));
+  const r = await env.DB.batch(ops);
+  if (!r[0].meta.changes) throw erro(404, 'Usuário não encontrado.');
+  return superListarAdmins(env);
+}
+
+// ============================================================
+// OPERAÇÃO DO LAVA-CAR (sempre dentro da empresa do usuário: env.E)
 // ============================================================
 const FOTO_MAX_BYTES = 5 * 1024 * 1024;
 const FORMAS_PAGAMENTO = ['pix', 'dinheiro', 'debito', 'credito'];
@@ -350,21 +637,21 @@ async function rotasGestao(req, env, eu, p, m) {
   if ((x = p.match(/^\/api\/servicos\/(\d+)$/)) && m === 'PUT') { exigirAdmin(eu); return salvarServico(req, env, Number(x[1])); }
   if ((x = p.match(/^\/api\/servicos\/(\d+)$/)) && m === 'DELETE') {
     exigirAdmin(eu);
-    const r = await env.DB.prepare('DELETE FROM servicos WHERE id = ?').bind(Number(x[1])).run();
+    const r = await env.DB.prepare('DELETE FROM servicos WHERE id = ? AND empresa_id = ?').bind(Number(x[1]), env.E).run();
     if (!r.meta.changes) throw erro(404, 'Serviço não encontrado.');
     return listarServicos(env);
   }
   if ((x = p.match(/^\/api\/servicos\/(\d+)\/ativo$/)) && m === 'POST') {
     exigirAdmin(eu);
     const b = await corpo(req);
-    const r = await env.DB.prepare('UPDATE servicos SET ativo = ? WHERE id = ?').bind(b.ativo ? 1 : 0, Number(x[1])).run();
+    const r = await env.DB.prepare('UPDATE servicos SET ativo = ? WHERE id = ? AND empresa_id = ?').bind(b.ativo ? 1 : 0, Number(x[1]), env.E).run();
     if (!r.meta.changes) throw erro(404, 'Serviço não encontrado.');
     return listarServicos(env);
   }
 
   // Colaboradores (lista simples para selects)
   if (p === '/api/colaboradores' && m === 'GET') {
-    const r = await env.DB.prepare('SELECT id, nome FROM usuarios WHERE ativo = 1 AND excluido = 0 ORDER BY nome').all();
+    const r = await env.DB.prepare('SELECT id, nome FROM usuarios WHERE empresa_id = ? AND ativo = 1 AND excluido = 0 ORDER BY nome').bind(env.E).all();
     return json(r.results);
   }
 
@@ -429,7 +716,7 @@ async function rotasGestao(req, env, eu, p, m) {
     if (m === 'DELETE') return excluirOrcamento(env, Number(x[1]));
   }
   if ((x = p.match(/^\/api\/orcamentos\/(\d+)\/enviado$/)) && m === 'POST') {
-    await env.DB.prepare("UPDATE orcamentos SET status = 'enviado' WHERE id = ? AND status = 'rascunho'").bind(Number(x[1])).run();
+    await env.DB.prepare("UPDATE orcamentos SET status = 'enviado' WHERE id = ? AND empresa_id = ? AND status = 'rascunho'").bind(Number(x[1]), env.E).run();
     return json(await detalheOrcamento(env, 'o.id = ?', Number(x[1])));
   }
 
@@ -470,7 +757,11 @@ const CHECKLIST_PADRAO = ['Lataria limpa e seca', 'Vidros limpos por dentro e po
   'Rodas e pneus limpos', 'Pretinho nos pneus', 'Tapetes limpos e no lugar', 'Porta-malas limpo', 'Objetos do cliente no lugar', 'Nenhuma avaria nova'];
 
 async function lerConfig(env) {
-  const c = await env.DB.prepare('SELECT * FROM config WHERE id = 1').first();
+  let c = await env.DB.prepare('SELECT * FROM config WHERE empresa_id = ?').bind(env.E).first();
+  if (!c) {
+    await env.DB.prepare('INSERT OR IGNORE INTO config (empresa_id) VALUES (?)').bind(env.E).run();
+    c = await env.DB.prepare('SELECT * FROM config WHERE empresa_id = ?').bind(env.E).first();
+  }
   let lista = null;
   try { lista = c.checklist_padrao ? JSON.parse(c.checklist_padrao) : null; } catch { lista = null; }
   return { ...c, checklist_padrao: Array.isArray(lista) && lista.length ? lista : CHECKLIST_PADRAO };
@@ -478,6 +769,7 @@ async function lerConfig(env) {
 
 async function salvarConfig(req, env) {
   const b = await corpo(req);
+  await lerConfig(env); // garante a linha da empresa
   const campos = ['desconto_pix', 'desconto_dinheiro', 'desconto_debito', 'desconto_credito', 'desconto_max_colab', 'validade_dias', 'promo_acumula'];
   const sets = [], vals = [];
   for (const c of campos) {
@@ -492,7 +784,7 @@ async function salvarConfig(req, env) {
     sets.push('checklist_padrao = ?'); vals.push(lista.length ? JSON.stringify(lista) : null);
   }
   if (!sets.length) throw erro(400, 'Nada para salvar.');
-  await env.DB.prepare(`UPDATE config SET ${sets.join(', ')} WHERE id = 1`).bind(...vals).run();
+  await env.DB.prepare(`UPDATE config SET ${sets.join(', ')} WHERE empresa_id = ?`).bind(...vals, env.E).run();
   return json(await lerConfig(env));
 }
 
@@ -506,7 +798,7 @@ function promoHoje(s, hoje) {
 }
 
 async function listarServicos(env) {
-  const r = await env.DB.prepare('SELECT * FROM servicos ORDER BY ativo DESC, nome').all();
+  const r = await env.DB.prepare('SELECT * FROM servicos WHERE empresa_id = ? ORDER BY ativo DESC, nome').bind(env.E).all();
   const hoje = hojeSP();
   return json(r.results.map(s => ({ ...s, promo_hoje: promoHoje(s, hoje) })));
 }
@@ -538,14 +830,14 @@ async function salvarServico(req, env, id) {
   if (id) {
     const r = await env.DB.prepare(
       `UPDATE servicos SET nome = ?, descricao = ?, duracao_min = ?, preco_p = ?, preco_m = ?, preco_g = ?, ativo = ?,
-       promo_ativa = ?, promo_percentual = ?, promo_inicio = ?, promo_fim = ?, promo_dias = ?, promo_rotulo = ? WHERE id = ?`
-    ).bind(...vals, id).run();
+       promo_ativa = ?, promo_percentual = ?, promo_inicio = ?, promo_fim = ?, promo_dias = ?, promo_rotulo = ? WHERE id = ? AND empresa_id = ?`
+    ).bind(...vals, id, env.E).run();
     if (!r.meta.changes) throw erro(404, 'Serviço não encontrado.');
   } else {
     await env.DB.prepare(
-      `INSERT INTO servicos (nome, descricao, duracao_min, preco_p, preco_m, preco_g, ativo, promo_ativa, promo_percentual,
-       promo_inicio, promo_fim, promo_dias, promo_rotulo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).bind(...vals).run();
+      `INSERT INTO servicos (empresa_id, nome, descricao, duracao_min, preco_p, preco_m, preco_g, ativo, promo_ativa, promo_percentual,
+       promo_inicio, promo_fim, promo_dias, promo_rotulo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(env.E, ...vals).run();
   }
   return listarServicos(env);
 }
@@ -559,28 +851,28 @@ async function listarClientes(env, q) {
     const placa = `%${q.replace(/[^a-zA-Z0-9]/g, '').toUpperCase()}%`;
     const fone = q.replace(/\D/g, '');
     r = await env.DB.prepare(
-      `SELECT DISTINCT c.id, c.nome, c.telefone FROM clientes c LEFT JOIN veiculos v ON v.cliente_id = c.id
-       WHERE c.nome LIKE ? OR v.placa LIKE ? OR (? <> '' AND REPLACE(REPLACE(REPLACE(REPLACE(c.telefone,'(',''),')',''),'-',''),' ','') LIKE ?)
+      `SELECT DISTINCT c.id, c.nome, c.telefone FROM clientes c LEFT JOIN veiculos v ON v.cliente_id = c.id AND v.empresa_id = c.empresa_id
+       WHERE c.empresa_id = ? AND (c.nome LIKE ? OR v.placa LIKE ? OR (? <> '' AND REPLACE(REPLACE(REPLACE(REPLACE(c.telefone,'(',''),')',''),'-',''),' ','') LIKE ?))
        ORDER BY c.nome LIMIT 50`
-    ).bind(like, placa, fone, `%${fone}%`).all();
+    ).bind(env.E, like, placa, fone, `%${fone}%`).all();
   } else {
-    r = await env.DB.prepare('SELECT id, nome, telefone FROM clientes ORDER BY id DESC LIMIT 50').all();
+    r = await env.DB.prepare('SELECT id, nome, telefone FROM clientes WHERE empresa_id = ? ORDER BY id DESC LIMIT 50').bind(env.E).all();
   }
   const ids = r.results.map(c => c.id);
   const veic = ids.length
-    ? (await env.DB.prepare(`SELECT * FROM veiculos WHERE cliente_id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all()).results
+    ? (await env.DB.prepare(`SELECT * FROM veiculos WHERE empresa_id = ? AND cliente_id IN (${ids.map(() => '?').join(',')})`).bind(env.E, ...ids).all()).results
     : [];
   return json(r.results.map(c => ({ ...c, veiculos: veic.filter(v => v.cliente_id === c.id) })));
 }
 
 async function detalheCliente(env, id) {
-  const c = await env.DB.prepare('SELECT * FROM clientes WHERE id = ?').bind(id).first();
+  const c = await env.DB.prepare('SELECT * FROM clientes WHERE id = ? AND empresa_id = ?').bind(id, env.E).first();
   if (!c) throw erro(404, 'Cliente não encontrado.');
-  const v = await env.DB.prepare('SELECT * FROM veiculos WHERE cliente_id = ? ORDER BY id').bind(id).all();
+  const v = await env.DB.prepare('SELECT * FROM veiculos WHERE cliente_id = ? AND empresa_id = ? ORDER BY id').bind(id, env.E).all();
   const o = await env.DB.prepare(
     `SELECT o.id, o.status, o.entrada_em, v.modelo, v.placa FROM ordens o JOIN veiculos v ON v.id = o.veiculo_id
-     WHERE o.cliente_id = ? ORDER BY o.id DESC LIMIT 20`
-  ).bind(id).all();
+     WHERE o.cliente_id = ? AND o.empresa_id = ? ORDER BY o.id DESC LIMIT 20`
+  ).bind(id, env.E).all();
   return json({ ...c, veiculos: v.results, ordens: o.results });
 }
 
@@ -594,10 +886,10 @@ async function salvarCliente(req, env, id) {
   ];
   let novoId = id;
   if (id) {
-    const r = await env.DB.prepare('UPDATE clientes SET nome = ?, telefone = ?, email = ?, observacoes = ? WHERE id = ?').bind(...vals, id).run();
+    const r = await env.DB.prepare('UPDATE clientes SET nome = ?, telefone = ?, email = ?, observacoes = ? WHERE id = ? AND empresa_id = ?').bind(...vals, id, env.E).run();
     if (!r.meta.changes) throw erro(404, 'Cliente não encontrado.');
   } else {
-    const r = await env.DB.prepare('INSERT INTO clientes (nome, telefone, email, observacoes) VALUES (?, ?, ?, ?)').bind(...vals).run();
+    const r = await env.DB.prepare('INSERT INTO clientes (empresa_id, nome, telefone, email, observacoes) VALUES (?, ?, ?, ?, ?)').bind(env.E, ...vals).run();
     novoId = r.meta.last_row_id;
   }
   return detalheCliente(env, novoId);
@@ -619,61 +911,62 @@ async function salvarVeiculo(req, env, clienteId, id) {
   const placa = vals[3];
   if (placa) {
     const dup = await env.DB.prepare(
-      'SELECT v.id, c.nome FROM veiculos v JOIN clientes c ON c.id = v.cliente_id WHERE v.placa = ? AND v.id <> ?'
-    ).bind(placa, id || 0).first();
+      'SELECT v.id, c.nome FROM veiculos v JOIN clientes c ON c.id = v.cliente_id WHERE v.empresa_id = ? AND v.placa = ? AND v.id <> ?'
+    ).bind(env.E, placa, id || 0).first();
     if (dup) throw erro(409, `A placa ${placa} já está cadastrada para ${dup.nome}. Busque esse cliente em vez de cadastrar de novo.`);
   }
   if (id) {
-    const v = await env.DB.prepare('SELECT cliente_id FROM veiculos WHERE id = ?').bind(id).first();
+    const v = await env.DB.prepare('SELECT cliente_id FROM veiculos WHERE id = ? AND empresa_id = ?').bind(id, env.E).first();
     if (!v) throw erro(404, 'Veículo não encontrado.');
-    await env.DB.prepare('UPDATE veiculos SET marca = ?, modelo = ?, ano = ?, placa = ?, cor = ?, porte = ?, carroceria = ? WHERE id = ?').bind(...vals, id).run();
+    await env.DB.prepare('UPDATE veiculos SET marca = ?, modelo = ?, ano = ?, placa = ?, cor = ?, porte = ?, carroceria = ? WHERE id = ? AND empresa_id = ?').bind(...vals, id, env.E).run();
     return detalheCliente(env, v.cliente_id);
   }
-  const c = await env.DB.prepare('SELECT id FROM clientes WHERE id = ?').bind(clienteId).first();
+  const c = await env.DB.prepare('SELECT id FROM clientes WHERE id = ? AND empresa_id = ?').bind(clienteId, env.E).first();
   if (!c) throw erro(404, 'Cliente não encontrado.');
-  await env.DB.prepare('INSERT INTO veiculos (cliente_id, marca, modelo, ano, placa, cor, porte, carroceria) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-    .bind(clienteId, ...vals).run();
+  await env.DB.prepare('INSERT INTO veiculos (empresa_id, cliente_id, marca, modelo, ano, placa, cor, porte, carroceria) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .bind(env.E, clienteId, ...vals).run();
   return detalheCliente(env, clienteId);
 }
 
 // ---------------- Ordens / pátio ----------------
+// Usado sempre com "WHERE o.empresa_id = ? ..." (as subconsultas são da própria ordem)
 const SQL_ORDEM = `SELECT o.*, c.nome AS cliente_nome, c.telefone AS cliente_telefone,
   v.marca, v.modelo, v.ano, v.placa, v.cor, v.porte, v.carroceria, u.nome AS colaborador_nome,
   (SELECT COUNT(*) FROM avarias a WHERE a.ordem_id = o.id) AS qtd_avarias,
   (SELECT COALESCE(SUM(l.valor), 0) FROM lancamentos l WHERE l.ordem_id = o.id AND l.tipo = 'entrada' AND l.status = 'pago') AS recebido,
   (SELECT COALESCE(SUM(l.valor), 0) FROM lancamentos l WHERE l.ordem_id = o.id AND l.tipo = 'entrada' AND l.status = 'pendente') AS a_receber
   FROM ordens o JOIN clientes c ON c.id = o.cliente_id JOIN veiculos v ON v.id = o.veiculo_id
-  LEFT JOIN usuarios u ON u.id = o.colaborador_id`;
+  LEFT JOIN usuarios u ON u.id = o.colaborador_id /*filtro-no-uso*/`;
 
 async function listarOrdens(env, status) {
   let r;
   if (status === 'abertas') {
-    r = await env.DB.prepare(`${SQL_ORDEM} WHERE o.status IN ('fila','execucao','pronto') ORDER BY o.id`).all();
+    r = await env.DB.prepare(`${SQL_ORDEM} WHERE o.empresa_id = ? AND o.status IN ('fila','execucao','pronto') ORDER BY o.id`).bind(env.E).all();
   } else if (STATUS_ORDEM.includes(status)) {
-    r = await env.DB.prepare(`${SQL_ORDEM} WHERE o.status = ? ORDER BY o.id DESC LIMIT 100`).bind(status).all();
+    r = await env.DB.prepare(`${SQL_ORDEM} WHERE o.empresa_id = ? AND o.status = ? ORDER BY o.id DESC LIMIT 100`).bind(env.E, status).all();
   } else {
-    r = await env.DB.prepare(`${SQL_ORDEM} ORDER BY o.id DESC LIMIT 100`).all();
+    r = await env.DB.prepare(`${SQL_ORDEM} WHERE o.empresa_id = ? ORDER BY o.id DESC LIMIT 100`).bind(env.E).all();
   }
   return json(r.results);
 }
 
 async function detalheOrdem(env, id) {
-  const o = await env.DB.prepare(`${SQL_ORDEM} WHERE o.id = ?`).bind(id).first();
+  const o = await env.DB.prepare(`${SQL_ORDEM} WHERE o.id = ? AND o.empresa_id = ?`).bind(id, env.E).first();
   if (!o) throw erro(404, 'Entrada não encontrada.');
-  const av = await env.DB.prepare('SELECT * FROM avarias WHERE ordem_id = ? ORDER BY id').bind(id).all();
-  const fotos = await env.DB.prepare(
-    'SELECT f.id, f.avaria_id FROM fotos f JOIN avarias a ON a.id = f.avaria_id WHERE a.ordem_id = ? ORDER BY f.id'
-  ).bind(id).all();
-  const orc = await env.DB.prepare('SELECT id, status, total, criado_em FROM orcamentos WHERE ordem_id = ? ORDER BY id DESC').bind(id).all();
-  const pag = await env.DB.prepare(`SELECT id, valor, forma_pagamento, data, descricao, status, parcela, comprovante_key IS NOT NULL AS tem_comprovante
-    FROM lancamentos WHERE ordem_id = ? AND tipo = 'entrada' ORDER BY status = 'pendente', data, id`).bind(id).all();
+  const [av, fotos, orc, pag, fe] = await env.DB.batch([
+    env.DB.prepare('SELECT * FROM avarias WHERE ordem_id = ? AND empresa_id = ? ORDER BY id').bind(id, env.E),
+    env.DB.prepare('SELECT f.id, f.avaria_id FROM fotos f JOIN avarias a ON a.id = f.avaria_id WHERE a.ordem_id = ? AND f.empresa_id = ? ORDER BY f.id').bind(id, env.E),
+    env.DB.prepare('SELECT id, status, total, criado_em FROM orcamentos WHERE ordem_id = ? AND empresa_id = ? ORDER BY id DESC').bind(id, env.E),
+    env.DB.prepare(`SELECT id, valor, forma_pagamento, data, descricao, status, parcela, comprovante_key IS NOT NULL AS tem_comprovante
+      FROM lancamentos WHERE ordem_id = ? AND empresa_id = ? AND tipo = 'entrada' ORDER BY status = 'pendente', data, id`).bind(id, env.E),
+    env.DB.prepare('SELECT id FROM fotos_entrega WHERE ordem_id = ? AND empresa_id = ? ORDER BY id').bind(id, env.E)
+  ]);
   const aprovado = orc.results.find(x => x.status === 'aprovado');
-  const fe = await env.DB.prepare('SELECT id FROM fotos_entrega WHERE ordem_id = ? ORDER BY id').bind(id).all();
   let checklist = null;
   try { checklist = o.checklist ? JSON.parse(o.checklist) : null; } catch { checklist = null; }
   let sugerido = null;
   if (!checklist) {
-    const servicos = aprovado ? (await env.DB.prepare('SELECT nome FROM orcamento_itens WHERE orcamento_id = ? ORDER BY id').bind(aprovado.id).all()).results.map(i => 'Serviço realizado: ' + i.nome) : [];
+    const servicos = aprovado ? (await env.DB.prepare('SELECT nome FROM orcamento_itens WHERE orcamento_id = ? AND empresa_id = ? ORDER BY id').bind(aprovado.id, env.E).all()).results.map(i => 'Serviço realizado: ' + i.nome) : [];
     sugerido = [...servicos, ...(await lerConfig(env)).checklist_padrao].map(item => ({ item, ok: null, obs: '' }));
   }
   return {
@@ -690,13 +983,13 @@ async function detalheOrdem(env, id) {
 
 async function criarOrdem(req, env, eu) {
   const b = await corpo(req);
-  const v = await env.DB.prepare('SELECT id, cliente_id FROM veiculos WHERE id = ?').bind(Number(b.veiculo_id)).first();
+  const v = await env.DB.prepare('SELECT id, cliente_id FROM veiculos WHERE id = ? AND empresa_id = ?').bind(Number(b.veiculo_id), env.E).first();
   if (!v) throw erro(400, 'Escolha o veículo.');
-  const colab = b.colaborador_id ? Number(b.colaborador_id) : null;
+  const colab = await colabDaEmpresa(env, b.colaborador_id);
   const r = await env.DB.prepare(
-    'INSERT INTO ordens (cliente_id, veiculo_id, colaborador_id, km, objetos, observacoes, criado_por) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    'INSERT INTO ordens (empresa_id, cliente_id, veiculo_id, colaborador_id, km, objetos, observacoes, criado_por) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
   ).bind(
-    v.cliente_id, v.id, colab,
+    env.E, v.cliente_id, v.id, colab,
     String(b.km || '').trim().slice(0, 20) || null,
     String(b.objetos || '').trim().slice(0, 300) || null,
     String(b.observacoes || '').trim().slice(0, 500) || null,
@@ -706,8 +999,8 @@ async function criarOrdem(req, env, eu) {
   const avarias = Array.isArray(b.avarias) ? b.avarias.slice(0, 60) : [];
   const criadas = [];
   for (const a of avarias) {
-    const ra = await env.DB.prepare('INSERT INTO avarias (ordem_id, peca, descricao) VALUES (?, ?, ?)')
-      .bind(ordemId, texto(a.peca, 60, 'Peça'), String(a.descricao || '').trim().slice(0, 200) || null).run();
+    const ra = await env.DB.prepare('INSERT INTO avarias (empresa_id, ordem_id, peca, descricao) VALUES (?, ?, ?, ?)')
+      .bind(env.E, ordemId, texto(a.peca, 60, 'Peça'), String(a.descricao || '').trim().slice(0, 200) || null).run();
     criadas.push({ ref: a.ref ?? null, id: ra.meta.last_row_id });
   }
   return json({ ordem: await detalheOrdem(env, ordemId), avarias_criadas: criadas }, 201);
@@ -721,7 +1014,7 @@ async function editarOrdem(req, env, id) {
     sets.push('status = ?'); vals.push(b.status);
     sets.push(b.status === 'entregue' ? "saida_em = datetime('now')" : 'saida_em = NULL');
   }
-  if ('colaborador_id' in b) { sets.push('colaborador_id = ?'); vals.push(b.colaborador_id ? Number(b.colaborador_id) : null); }
+  if ('colaborador_id' in b) { sets.push('colaborador_id = ?'); vals.push(await colabDaEmpresa(env, b.colaborador_id)); }
   if ('valor_combinado' in b) {
     const v = b.valor_combinado === '' || b.valor_combinado == null ? null : r2(Number(b.valor_combinado));
     if (v !== null && (!Number.isFinite(v) || v < 0 || v > 1e6)) throw erro(400, 'Valor total inválido.');
@@ -731,45 +1024,51 @@ async function editarOrdem(req, env, id) {
     if (c in b) { sets.push(`${c} = ?`); vals.push(String(b[c] || '').trim().slice(0, 500) || null); }
   }
   if (!sets.length) throw erro(400, 'Nada para salvar.');
-  const r = await env.DB.prepare(`UPDATE ordens SET ${sets.join(', ')} WHERE id = ?`).bind(...vals, id).run();
+  const r = await env.DB.prepare(`UPDATE ordens SET ${sets.join(', ')} WHERE id = ? AND empresa_id = ?`).bind(...vals, id, env.E).run();
   if (!r.meta.changes) throw erro(404, 'Entrada não encontrada.');
   return json(await detalheOrdem(env, id));
 }
 
 async function criarAvaria(req, env, ordemId) {
   const b = await corpo(req);
-  const o = await env.DB.prepare('SELECT id FROM ordens WHERE id = ?').bind(ordemId).first();
+  const o = await env.DB.prepare('SELECT id FROM ordens WHERE id = ? AND empresa_id = ?').bind(ordemId, env.E).first();
   if (!o) throw erro(404, 'Entrada não encontrada.');
-  const r = await env.DB.prepare('INSERT INTO avarias (ordem_id, peca, descricao) VALUES (?, ?, ?)')
-    .bind(ordemId, texto(b.peca, 60, 'Peça'), String(b.descricao || '').trim().slice(0, 200) || null).run();
+  const r = await env.DB.prepare('INSERT INTO avarias (empresa_id, ordem_id, peca, descricao) VALUES (?, ?, ?, ?)')
+    .bind(env.E, ordemId, texto(b.peca, 60, 'Peça'), String(b.descricao || '').trim().slice(0, 200) || null).run();
   return json({ id: r.meta.last_row_id, ordem: await detalheOrdem(env, ordemId) }, 201);
 }
 
 async function excluirAvaria(env, id) {
-  const a = await env.DB.prepare('SELECT ordem_id FROM avarias WHERE id = ?').bind(id).first();
+  const a = await env.DB.prepare('SELECT ordem_id FROM avarias WHERE id = ? AND empresa_id = ?').bind(id, env.E).first();
   if (!a) throw erro(404, 'Avaria não encontrada.');
-  const fotos = await env.DB.prepare('SELECT arquivo_key FROM fotos WHERE avaria_id = ?').bind(id).all();
+  const fotos = await env.DB.prepare('SELECT arquivo_key FROM fotos WHERE avaria_id = ? AND empresa_id = ?').bind(id, env.E).all();
   if (env.ARQUIVOS) for (const f of fotos.results) await env.ARQUIVOS.delete(f.arquivo_key);
   await env.DB.batch([
-    env.DB.prepare('DELETE FROM fotos WHERE avaria_id = ?').bind(id),
-    env.DB.prepare('DELETE FROM avarias WHERE id = ?').bind(id)
+    env.DB.prepare('DELETE FROM fotos WHERE avaria_id = ? AND empresa_id = ?').bind(id, env.E),
+    env.DB.prepare('DELETE FROM avarias WHERE id = ? AND empresa_id = ?').bind(id, env.E)
   ]);
   return json(await detalheOrdem(env, a.ordem_id));
 }
 
+function tipoImagem(req, aceitarPdf = false) {
+  const tipos = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+  if (aceitarPdf) tipos['application/pdf'] = 'pdf';
+  const tipo = (req.headers.get('Content-Type') || '').split(';')[0].trim();
+  if (!tipos[tipo]) throw erro(400, aceitarPdf ? 'Envie o comprovante em JPG, PNG, WEBP ou PDF.' : 'Envie a foto em JPG, PNG ou WEBP.');
+  return { tipo, ext: tipos[tipo] };
+}
+
 async function enviarFoto(req, env, avariaId) {
   if (!env.ARQUIVOS) throw erro(500, 'Bucket R2 não vinculado ao Worker (binding ARQUIVOS).');
-  const a = await env.DB.prepare('SELECT ordem_id FROM avarias WHERE id = ?').bind(avariaId).first();
+  const a = await env.DB.prepare('SELECT ordem_id FROM avarias WHERE id = ? AND empresa_id = ?').bind(avariaId, env.E).first();
   if (!a) throw erro(404, 'Avaria não encontrada.');
-  const tipos = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
-  const tipo = (req.headers.get('Content-Type') || '').split(';')[0].trim();
-  if (!tipos[tipo]) throw erro(400, 'Envie a foto em JPG, PNG ou WEBP.');
+  const { tipo, ext } = tipoImagem(req);
   const dados = await req.arrayBuffer();
   if (!dados.byteLength) throw erro(400, 'Arquivo vazio.');
   if (dados.byteLength > FOTO_MAX_BYTES) throw erro(400, 'Foto maior que 5 MB.');
-  const key = `fotos/ordem-${a.ordem_id}/${tokenAleatorio().slice(0, 16)}.${tipos[tipo]}`;
+  const key = `e${env.E}/fotos/ordem-${a.ordem_id}/${tokenAleatorio().slice(0, 16)}.${ext}`;
   await env.ARQUIVOS.put(key, dados, { httpMetadata: { contentType: tipo } });
-  const r = await env.DB.prepare('INSERT INTO fotos (avaria_id, arquivo_key) VALUES (?, ?)').bind(avariaId, key).run();
+  const r = await env.DB.prepare('INSERT INTO fotos (empresa_id, avaria_id, arquivo_key) VALUES (?, ?, ?)').bind(env.E, avariaId, key).run();
   return json({ id: r.meta.last_row_id }, 201);
 }
 
@@ -786,16 +1085,16 @@ async function respostaArquivo(env, key) {
 }
 
 async function servirFoto(env, id) {
-  const f = await env.DB.prepare('SELECT arquivo_key FROM fotos WHERE id = ?').bind(id).first();
+  const f = await env.DB.prepare('SELECT arquivo_key FROM fotos WHERE id = ? AND empresa_id = ?').bind(id, env.E).first();
   if (!f) throw erro(404, 'Foto não encontrada.');
   return respostaArquivo(env, f.arquivo_key);
 }
 
 async function excluirFoto(env, id) {
-  const f = await env.DB.prepare('SELECT arquivo_key FROM fotos WHERE id = ?').bind(id).first();
+  const f = await env.DB.prepare('SELECT arquivo_key FROM fotos WHERE id = ? AND empresa_id = ?').bind(id, env.E).first();
   if (!f) throw erro(404, 'Foto não encontrada.');
   if (env.ARQUIVOS) await env.ARQUIVOS.delete(f.arquivo_key);
-  await env.DB.prepare('DELETE FROM fotos WHERE id = ?').bind(id).run();
+  await env.DB.prepare('DELETE FROM fotos WHERE id = ? AND empresa_id = ?').bind(id, env.E).run();
   return json({ ok: true });
 }
 
@@ -817,7 +1116,7 @@ async function calcularOrcamento(env, eu, b) {
   }
   const ids = [...new Set(entrada.map(i => Number(i.servico_id)).filter(Boolean))];
   const rows = ids.length
-    ? (await env.DB.prepare(`SELECT * FROM servicos WHERE ativo = 1 AND id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all()).results
+    ? (await env.DB.prepare(`SELECT * FROM servicos WHERE empresa_id = ? AND ativo = 1 AND id IN (${ids.map(() => '?').join(',')})`).bind(env.E, ...ids).all()).results
     : [];
   const hoje = hojeSP();
   const itens = entrada.map(it => {
@@ -875,27 +1174,27 @@ async function simularOrcamento(req, env, eu) {
 
 function inserirItens(env, id, itens) {
   return itens.map(i =>
-    env.DB.prepare('INSERT INTO orcamento_itens (orcamento_id, servico_id, nome, preco_cheio, preco_tabela, preco_final, promo, justificativa) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .bind(id, i.servico_id, i.nome, i.preco_cheio, i.preco_tabela, i.preco_final, i.promo, i.justificativa));
+    env.DB.prepare('INSERT INTO orcamento_itens (empresa_id, orcamento_id, servico_id, nome, preco_cheio, preco_tabela, preco_final, promo, justificativa) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(env.E, id, i.servico_id, i.nome, i.preco_cheio, i.preco_tabela, i.preco_final, i.promo, i.justificativa));
 }
 
 async function criarOrcamento(req, env, eu) {
   const b = await corpo(req);
-  const v = await env.DB.prepare('SELECT * FROM veiculos WHERE id = ?').bind(Number(b.veiculo_id)).first();
+  const v = await env.DB.prepare('SELECT * FROM veiculos WHERE id = ? AND empresa_id = ?').bind(Number(b.veiculo_id), env.E).first();
   if (!v) throw erro(400, 'Escolha o veículo.');
   let ordemId = null;
   if (b.ordem_id) {
-    const o = await env.DB.prepare('SELECT id, veiculo_id FROM ordens WHERE id = ?').bind(Number(b.ordem_id)).first();
+    const o = await env.DB.prepare('SELECT id, veiculo_id FROM ordens WHERE id = ? AND empresa_id = ?').bind(Number(b.ordem_id), env.E).first();
     if (!o || o.veiculo_id !== v.id) throw erro(400, 'Entrada não corresponde ao veículo.');
     ordemId = o.id;
   }
   const c = await calcularOrcamento(env, eu, { ...b, porte: v.porte });
   const token = tokenAleatorio().slice(0, 48);
   const r = await env.DB.prepare(
-    `INSERT INTO orcamentos (token, cliente_id, veiculo_id, ordem_id, porte, forma_pagamento, subtotal, desconto_promo,
+    `INSERT INTO orcamentos (empresa_id, token, cliente_id, veiculo_id, ordem_id, porte, forma_pagamento, subtotal, desconto_promo,
      desconto_pagamento, desconto_extra_pct, desconto_extra, total, validade, criado_por)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).bind(token, v.cliente_id, v.id, ordemId, c.porte, c.forma_pagamento, c.subtotal, c.desconto_promo,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).bind(env.E, token, v.cliente_id, v.id, ordemId, c.porte, c.forma_pagamento, c.subtotal, c.desconto_promo,
     c.desconto_pagamento, c.desconto_extra_pct, c.desconto_extra, c.total, c.validade, eu.id).run();
   const id = r.meta.last_row_id;
   await env.DB.batch(inserirItens(env, id, c.itens));
@@ -905,27 +1204,28 @@ async function criarOrcamento(req, env, eu) {
 // Editar orçamento ainda não respondido: troca os itens e recalcula (o link do cliente continua o mesmo)
 async function editarOrcamento(req, env, eu, id) {
   const b = await corpo(req);
-  const atual = await env.DB.prepare('SELECT o.*, v.porte AS porte_veiculo FROM orcamentos o JOIN veiculos v ON v.id = o.veiculo_id WHERE o.id = ?').bind(id).first();
+  const atual = await env.DB.prepare('SELECT o.*, v.porte AS porte_veiculo FROM orcamentos o JOIN veiculos v ON v.id = o.veiculo_id WHERE o.id = ? AND o.empresa_id = ?').bind(id, env.E).first();
   if (!atual) throw erro(404, 'Orçamento não encontrado.');
   if (atual.status === 'aprovado' || atual.status === 'recusado') throw erro(400, 'Orçamento já respondido pelo cliente não pode ser alterado. Crie um novo.');
   const c = await calcularOrcamento(env, eu, { ...b, porte: atual.porte_veiculo });
   await env.DB.batch([
     env.DB.prepare(`UPDATE orcamentos SET porte = ?, forma_pagamento = ?, subtotal = ?, desconto_promo = ?, desconto_pagamento = ?,
-      desconto_extra_pct = ?, desconto_extra = ?, total = ?, validade = ? WHERE id = ?`)
-      .bind(c.porte, c.forma_pagamento, c.subtotal, c.desconto_promo, c.desconto_pagamento, c.desconto_extra_pct, c.desconto_extra, c.total, c.validade, id),
-    env.DB.prepare('DELETE FROM orcamento_itens WHERE orcamento_id = ?').bind(id),
+      desconto_extra_pct = ?, desconto_extra = ?, total = ?, validade = ? WHERE id = ? AND empresa_id = ?`)
+      .bind(c.porte, c.forma_pagamento, c.subtotal, c.desconto_promo, c.desconto_pagamento, c.desconto_extra_pct, c.desconto_extra, c.total, c.validade, id, env.E),
+    env.DB.prepare('DELETE FROM orcamento_itens WHERE orcamento_id = ? AND empresa_id = ?').bind(id, env.E),
     ...inserirItens(env, id, c.itens)
   ]);
   return json(await detalheOrcamento(env, 'o.id = ?', id));
 }
 
+// "onde" é sempre um texto fixo do código ('o.id = ?'), nunca vem do usuário
 async function detalheOrcamento(env, onde, valor) {
   const o = await env.DB.prepare(
     `SELECT o.*, c.nome AS cliente_nome, c.telefone AS cliente_telefone, v.marca, v.modelo, v.ano, v.placa, v.cor, v.carroceria
-     FROM orcamentos o JOIN clientes c ON c.id = o.cliente_id JOIN veiculos v ON v.id = o.veiculo_id WHERE ${onde}`
-  ).bind(valor).first();
+     FROM orcamentos o JOIN clientes c ON c.id = o.cliente_id JOIN veiculos v ON v.id = o.veiculo_id WHERE o.empresa_id = ? AND ${onde}`
+  ).bind(env.E, valor).first();
   if (!o) throw erro(404, 'Orçamento não encontrado.');
-  const itens = await env.DB.prepare('SELECT servico_id, nome, preco_cheio, preco_tabela, preco_final, promo, justificativa FROM orcamento_itens WHERE orcamento_id = ? ORDER BY id').bind(o.id).all();
+  const itens = await env.DB.prepare('SELECT servico_id, nome, preco_cheio, preco_tabela, preco_final, promo, justificativa FROM orcamento_itens WHERE orcamento_id = ? AND empresa_id = ? ORDER BY id').bind(o.id, env.E).all();
   o.itens = itens.results.map(i => ({ ...i, preco_tabela: i.preco_tabela ?? i.preco_final, avulso: !i.servico_id }));
   o.ajuste = r2(o.itens.reduce((a, i) => a + ((i.preco_tabela ?? i.preco_final) - i.preco_final), 0));
   o.vencido = o.validade < hojeSP().data;
@@ -934,35 +1234,44 @@ async function detalheOrcamento(env, onde, valor) {
 
 async function listarOrcamentos(env, status) {
   const base = `SELECT o.id, o.status, o.total, o.validade, o.criado_em, o.token, c.nome AS cliente_nome, c.telefone AS cliente_telefone,
-    v.modelo, v.placa FROM orcamentos o JOIN clientes c ON c.id = o.cliente_id JOIN veiculos v ON v.id = o.veiculo_id`;
+    v.modelo, v.placa FROM orcamentos o JOIN clientes c ON c.id = o.cliente_id JOIN veiculos v ON v.id = o.veiculo_id WHERE o.empresa_id = ?`;
   const r = ['rascunho', 'enviado', 'aprovado', 'recusado'].includes(status)
-    ? await env.DB.prepare(`${base} WHERE o.status = ? ORDER BY o.id DESC LIMIT 100`).bind(status).all()
-    : await env.DB.prepare(`${base} ORDER BY o.id DESC LIMIT 100`).all();
+    ? await env.DB.prepare(`${base} AND o.status = ? ORDER BY o.id DESC LIMIT 100`).bind(env.E, status).all()
+    : await env.DB.prepare(`${base} ORDER BY o.id DESC LIMIT 100`).bind(env.E).all();
   return json(r.results);
 }
 
 async function excluirOrcamento(env, id) {
-  const o = await env.DB.prepare('SELECT status FROM orcamentos WHERE id = ?').bind(id).first();
+  const o = await env.DB.prepare('SELECT status FROM orcamentos WHERE id = ? AND empresa_id = ?').bind(id, env.E).first();
   if (!o) throw erro(404, 'Orçamento não encontrado.');
   if (o.status === 'aprovado') throw erro(400, 'Orçamento aprovado não pode ser excluído.');
   await env.DB.batch([
-    env.DB.prepare('DELETE FROM orcamento_itens WHERE orcamento_id = ?').bind(id),
-    env.DB.prepare('DELETE FROM orcamentos WHERE id = ?').bind(id)
+    env.DB.prepare('DELETE FROM orcamento_itens WHERE orcamento_id = ? AND empresa_id = ?').bind(id, env.E),
+    env.DB.prepare('DELETE FROM orcamentos WHERE id = ? AND empresa_id = ?').bind(id, env.E)
   ]);
   return json({ ok: true });
 }
 
-// Público (sem login): só o que o cliente precisa ver
+// Público (sem login): o token do link define a empresa
+async function envDoOrcamento(env, token) {
+  const r = await env.DB.prepare('SELECT id, empresa_id FROM orcamentos WHERE token = ? /*todas-empresas: o token é a chave*/').bind(token).first();
+  if (!r) throw erro(404, 'Orçamento não encontrado.');
+  return { envE: comEmpresa(env, r.empresa_id), id: r.id };
+}
+
+function marcaPublica(e) {
+  return { codigo: e.codigo, nome_fantasia: e.nome_fantasia, cor_principal: e.cor_principal, logo_key: e.logo_key, whatsapp: e.whatsapp,
+    endereco: e.endereco, horario: e.horario };
+}
+
 async function orcamentoPublico(env, token) {
-  const o = await detalheOrcamento(env, 'o.token = ?', token);
-  const e = await lerEmpresa(env);
+  const { envE, id } = await envDoOrcamento(env, token);
+  const o = await detalheOrcamento(envE, 'o.id = ?', id);
+  const e = await lerEmpresa(envE);
   let avarias = [];
-  if (o.ordem_id) avarias = (await detalheOrdem(env, o.ordem_id)).avarias.map(a => ({ peca: a.peca, descricao: a.descricao, fotos: a.fotos }));
+  if (o.ordem_id) avarias = (await detalheOrdem(envE, o.ordem_id)).avarias.map(a => ({ peca: a.peca, descricao: a.descricao, fotos: a.fotos }));
   return json({
-    empresa: {
-      nome_fantasia: e.nome_fantasia, cor_principal: e.cor_principal, logo_key: e.logo_key, whatsapp: e.whatsapp,
-      endereco: e.endereco, horario: e.horario, chave_pix: e.chave_pix, rodape_orcamento: e.rodape_orcamento
-    },
+    empresa: { ...marcaPublica(e), chave_pix: e.chave_pix, rodape_orcamento: e.rodape_orcamento },
     orcamento: {
       numero: o.id, status: o.status, vencido: o.vencido, validade: o.validade, criado_em: o.criado_em,
       cliente: String(o.cliente_nome).split(' ')[0],
@@ -977,18 +1286,19 @@ async function orcamentoPublico(env, token) {
 
 async function responderOrcamento(req, env, token) {
   const b = await corpo(req);
-  const o = await detalheOrcamento(env, 'o.token = ?', token);
+  const { envE, id } = await envDoOrcamento(env, token);
+  const o = await detalheOrcamento(envE, 'o.id = ?', id);
   if (o.status === 'aprovado' || o.status === 'recusado') throw erro(409, 'Este orçamento já foi respondido.');
   if (o.vencido) throw erro(410, 'Este orçamento venceu. Peça um novo para a empresa.');
-  await env.DB.prepare("UPDATE orcamentos SET status = ?, respondido_em = datetime('now') WHERE id = ?")
-    .bind(b.aprovar ? 'aprovado' : 'recusado', o.id).run();
+  await env.DB.prepare("UPDATE orcamentos SET status = ?, respondido_em = datetime('now') WHERE id = ? AND empresa_id = ?")
+    .bind(b.aprovar ? 'aprovado' : 'recusado', o.id, envE.E).run();
   return orcamentoPublico(env, token);
 }
 
 async function fotoPublica(env, token, fotoId) {
   const f = await env.DB.prepare(
-    `SELECT f.arquivo_key FROM fotos f JOIN avarias a ON a.id = f.avaria_id JOIN orcamentos o ON o.ordem_id = a.ordem_id
-     WHERE f.id = ? AND o.token = ?`
+    `SELECT f.arquivo_key FROM fotos f JOIN avarias a ON a.id = f.avaria_id JOIN orcamentos o ON o.ordem_id = a.ordem_id AND o.empresa_id = f.empresa_id
+     WHERE f.id = ? AND o.token = ? /*todas-empresas: o token é a chave*/`
   ).bind(fotoId, token).first();
   if (!f) throw erro(404, 'Foto não encontrada.');
   return respostaArquivo(env, f.arquivo_key);
@@ -996,7 +1306,7 @@ async function fotoPublica(env, token, fotoId) {
 
 // ---------------- Estoque ----------------
 async function listarProdutos(env) {
-  const r = await env.DB.prepare('SELECT * FROM produtos ORDER BY ativo DESC, nome').all();
+  const r = await env.DB.prepare('SELECT * FROM produtos WHERE empresa_id = ? ORDER BY ativo DESC, nome').bind(env.E).all();
   return json(r.results.map(x => ({ ...x, comprar: x.ativo && x.quantidade <= x.minimo, sugestao: Math.max(0, r2(x.ideal - x.quantidade)) })));
 }
 
@@ -1016,12 +1326,12 @@ async function salvarProduto(req, env, id) {
     b.ativo === false || b.ativo === 0 ? 0 : 1
   ];
   if (id) {
-    const r = await env.DB.prepare('UPDATE produtos SET nome = ?, categoria = ?, unidade = ?, minimo = ?, ideal = ?, custo = ?, ativo = ? WHERE id = ?')
-      .bind(...vals, id).run();
+    const r = await env.DB.prepare('UPDATE produtos SET nome = ?, categoria = ?, unidade = ?, minimo = ?, ideal = ?, custo = ?, ativo = ? WHERE id = ? AND empresa_id = ?')
+      .bind(...vals, id, env.E).run();
     if (!r.meta.changes) throw erro(404, 'Produto não encontrado.');
   } else {
-    await env.DB.prepare('INSERT INTO produtos (nome, categoria, unidade, minimo, ideal, custo, ativo, quantidade) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .bind(...vals, num(b.quantidade, 'Quantidade inicial')).run();
+    await env.DB.prepare('INSERT INTO produtos (empresa_id, nome, categoria, unidade, minimo, ideal, custo, ativo, quantidade) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(env.E, ...vals, num(b.quantidade, 'Quantidade inicial')).run();
   }
   return listarProdutos(env);
 }
@@ -1031,13 +1341,13 @@ async function movimentarEstoque(req, env, eu, id) {
   if (!['entrada', 'saida'].includes(b.tipo)) throw erro(400, 'Tipo de movimento inválido.');
   const q = Number(b.quantidade);
   if (!Number.isFinite(q) || q <= 0 || q > 1e6) throw erro(400, 'Quantidade inválida.');
-  const p = await env.DB.prepare('SELECT quantidade FROM produtos WHERE id = ?').bind(id).first();
+  const p = await env.DB.prepare('SELECT quantidade FROM produtos WHERE id = ? AND empresa_id = ?').bind(id, env.E).first();
   if (!p) throw erro(404, 'Produto não encontrado.');
   if (b.tipo === 'saida' && q > p.quantidade) throw erro(400, `Só há ${p.quantidade} em estoque.`);
   await env.DB.batch([
-    env.DB.prepare(`UPDATE produtos SET quantidade = quantidade ${b.tipo === 'entrada' ? '+' : '-'} ? WHERE id = ?`).bind(q, id),
-    env.DB.prepare('INSERT INTO movimentos_estoque (produto_id, tipo, quantidade, obs, usuario_id) VALUES (?, ?, ?, ?, ?)')
-      .bind(id, b.tipo, q, String(b.obs || '').trim().slice(0, 200) || null, eu.id)
+    env.DB.prepare(`UPDATE produtos SET quantidade = quantidade ${b.tipo === 'entrada' ? '+' : '-'} ? WHERE id = ? AND empresa_id = ?`).bind(q, id, env.E),
+    env.DB.prepare('INSERT INTO movimentos_estoque (empresa_id, produto_id, tipo, quantidade, obs, usuario_id) VALUES (?, ?, ?, ?, ?, ?)')
+      .bind(env.E, id, b.tipo, q, String(b.obs || '').trim().slice(0, 200) || null, eu.id)
   ]);
   return listarProdutos(env);
 }
@@ -1046,10 +1356,10 @@ async function movimentarEstoque(req, env, eu, id) {
 async function painel(env, eu) {
   const hoje = hojeSP().data;
   const [st, orc, comp, caixa] = await env.DB.batch([
-    env.DB.prepare("SELECT status, COUNT(*) AS n FROM ordens WHERE status IN ('fila','execucao','pronto') GROUP BY status"),
-    env.DB.prepare("SELECT COUNT(*) AS n FROM orcamentos WHERE status = 'enviado' AND validade >= ?").bind(hoje),
-    env.DB.prepare('SELECT nome, quantidade, minimo, unidade FROM produtos WHERE ativo = 1 AND quantidade <= minimo ORDER BY nome'),
-    env.DB.prepare("SELECT tipo, COALESCE(SUM(valor), 0) AS total FROM lancamentos WHERE data = ? AND status = 'pago' GROUP BY tipo").bind(hoje)
+    env.DB.prepare("SELECT status, COUNT(*) AS n FROM ordens WHERE empresa_id = ? AND status IN ('fila','execucao','pronto') GROUP BY status").bind(env.E),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM orcamentos WHERE empresa_id = ? AND status = 'enviado' AND validade >= ?").bind(env.E, hoje),
+    env.DB.prepare('SELECT nome, quantidade, minimo, unidade FROM produtos WHERE empresa_id = ? AND ativo = 1 AND quantidade <= minimo ORDER BY nome').bind(env.E),
+    env.DB.prepare("SELECT tipo, COALESCE(SUM(valor), 0) AS total FROM lancamentos WHERE empresa_id = ? AND data = ? AND status = 'pago' GROUP BY tipo").bind(env.E, hoje)
   ]);
   const por = Object.fromEntries(st.results.map(r => [r.status, r.n]));
   const cx = Object.fromEntries(caixa.results.map(r => [r.tipo, r.total]));
@@ -1063,42 +1373,46 @@ async function painel(env, eu) {
 // ---------------- Exclusões (só sem histórico) ----------------
 async function excluirCliente(env, id) {
   const [o, q] = await env.DB.batch([
-    env.DB.prepare('SELECT COUNT(*) AS n FROM ordens WHERE cliente_id = ?').bind(id),
-    env.DB.prepare('SELECT COUNT(*) AS n FROM orcamentos WHERE cliente_id = ?').bind(id)
+    env.DB.prepare('SELECT COUNT(*) AS n FROM ordens WHERE cliente_id = ? AND empresa_id = ?').bind(id, env.E),
+    env.DB.prepare('SELECT COUNT(*) AS n FROM orcamentos WHERE cliente_id = ? AND empresa_id = ?').bind(id, env.E)
   ]);
   if (o.results[0].n || q.results[0].n) throw erro(409, 'Este cliente tem entradas ou orçamentos registrados e não pode ser excluído. Você pode editar os dados dele.');
   const r = await env.DB.batch([
-    env.DB.prepare('DELETE FROM veiculos WHERE cliente_id = ?').bind(id),
-    env.DB.prepare('DELETE FROM clientes WHERE id = ?').bind(id)
+    env.DB.prepare('DELETE FROM veiculos WHERE cliente_id = ? AND empresa_id = ?').bind(id, env.E),
+    env.DB.prepare('DELETE FROM clientes WHERE id = ? AND empresa_id = ?').bind(id, env.E)
   ]);
   if (!r[1].meta.changes) throw erro(404, 'Cliente não encontrado.');
   return json({ ok: true });
 }
 
 async function excluirVeiculo(env, id) {
-  const v = await env.DB.prepare('SELECT cliente_id FROM veiculos WHERE id = ?').bind(id).first();
+  const v = await env.DB.prepare('SELECT cliente_id FROM veiculos WHERE id = ? AND empresa_id = ?').bind(id, env.E).first();
   if (!v) throw erro(404, 'Veículo não encontrado.');
   const [o, q] = await env.DB.batch([
-    env.DB.prepare('SELECT COUNT(*) AS n FROM ordens WHERE veiculo_id = ?').bind(id),
-    env.DB.prepare('SELECT COUNT(*) AS n FROM orcamentos WHERE veiculo_id = ?').bind(id)
+    env.DB.prepare('SELECT COUNT(*) AS n FROM ordens WHERE veiculo_id = ? AND empresa_id = ?').bind(id, env.E),
+    env.DB.prepare('SELECT COUNT(*) AS n FROM orcamentos WHERE veiculo_id = ? AND empresa_id = ?').bind(id, env.E)
   ]);
   if (o.results[0].n || q.results[0].n) throw erro(409, 'Este veículo tem entradas ou orçamentos registrados e não pode ser excluído. Você pode editar os dados dele.');
-  await env.DB.prepare('DELETE FROM veiculos WHERE id = ?').bind(id).run();
+  await env.DB.prepare('DELETE FROM veiculos WHERE id = ? AND empresa_id = ?').bind(id, env.E).run();
   return detalheCliente(env, v.cliente_id);
 }
 
 async function excluirOrdem(env, id) {
-  const pagos = await env.DB.prepare('SELECT COUNT(*) AS n FROM lancamentos WHERE ordem_id = ?').bind(id).first();
+  const o = await env.DB.prepare('SELECT id FROM ordens WHERE id = ? AND empresa_id = ?').bind(id, env.E).first();
+  if (!o) throw erro(404, 'Entrada não encontrada.');
+  const pagos = await env.DB.prepare('SELECT COUNT(*) AS n FROM lancamentos WHERE ordem_id = ? AND empresa_id = ?').bind(id, env.E).first();
   if (pagos.n) throw erro(409, 'Esta entrada já tem pagamento lançado no financeiro. Exclua o lançamento primeiro, ou marque a entrada como cancelada.');
-  const fotos = await env.DB.prepare('SELECT f.arquivo_key FROM fotos f JOIN avarias a ON a.id = f.avaria_id WHERE a.ordem_id = ?').bind(id).all();
+  const fotos = await env.DB.prepare(`SELECT f.arquivo_key FROM fotos f JOIN avarias a ON a.id = f.avaria_id WHERE a.ordem_id = ? AND f.empresa_id = ?
+    UNION ALL SELECT arquivo_key FROM fotos_entrega WHERE ordem_id = ? AND empresa_id = ?`).bind(id, env.E, id, env.E).all();
   if (env.ARQUIVOS) for (const f of fotos.results) await env.ARQUIVOS.delete(f.arquivo_key);
   const r = await env.DB.batch([
-    env.DB.prepare('DELETE FROM fotos WHERE avaria_id IN (SELECT id FROM avarias WHERE ordem_id = ?)').bind(id),
-    env.DB.prepare('DELETE FROM avarias WHERE ordem_id = ?').bind(id),
-    env.DB.prepare('UPDATE orcamentos SET ordem_id = NULL WHERE ordem_id = ?').bind(id),
-    env.DB.prepare('DELETE FROM ordens WHERE id = ?').bind(id)
+    env.DB.prepare('DELETE FROM fotos WHERE empresa_id = ? AND avaria_id IN (SELECT id FROM avarias WHERE ordem_id = ?)').bind(env.E, id),
+    env.DB.prepare('DELETE FROM fotos_entrega WHERE ordem_id = ? AND empresa_id = ?').bind(id, env.E),
+    env.DB.prepare('DELETE FROM avarias WHERE ordem_id = ? AND empresa_id = ?').bind(id, env.E),
+    env.DB.prepare('UPDATE orcamentos SET ordem_id = NULL WHERE ordem_id = ? AND empresa_id = ?').bind(id, env.E),
+    env.DB.prepare('DELETE FROM ordens WHERE id = ? AND empresa_id = ?').bind(id, env.E)
   ]);
-  if (!r[3].meta.changes) throw erro(404, 'Entrada não encontrada.');
+  if (!r[4].meta.changes) throw erro(404, 'Entrada não encontrada.');
   return json({ ok: true });
 }
 
@@ -1118,6 +1432,10 @@ function validarData(v) {
 
 const TIPOS_PAGAMENTO = { avista: 'Pagamento', entrada: 'Entrada (sinal)', parcela: 'Parcela', saldo: 'Saldo final' };
 
+async function orcamentoAprovado(env, ordemId) {
+  return env.DB.prepare("SELECT id FROM orcamentos WHERE ordem_id = ? AND empresa_id = ? AND status = 'aprovado' ORDER BY id DESC").bind(ordemId, env.E).first();
+}
+
 async function receberOrdem(req, env, eu, id) {
   const b = await corpo(req);
   const o = await detalheOrdem(env, id);
@@ -1126,11 +1444,11 @@ async function receberOrdem(req, env, eu, id) {
   const forma = FORMAS_PAGAMENTO.includes(b.forma_pagamento) ? b.forma_pagamento : 'pix';
   const tipo = TIPOS_PAGAMENTO[b.tipo_pagamento] ? b.tipo_pagamento : 'avista';
   const vezes = forma === 'credito' ? Math.min(24, Math.max(1, Math.round(Number(b.parcelas_cartao) || 1))) : 1;
-  const aprovado = await env.DB.prepare("SELECT id FROM orcamentos WHERE ordem_id = ? AND status = 'aprovado' ORDER BY id DESC").bind(id).first();
+  const aprovado = await orcamentoAprovado(env, id);
   const desc = `${TIPOS_PAGAMENTO[tipo]} · entrada #${id} · ${[o.modelo, o.placa].filter(Boolean).join(' · ')} · ${o.cliente_nome}` + (vezes > 1 ? ` · cartão em ${vezes}x` : '');
-  const r = await env.DB.prepare(`INSERT INTO lancamentos (tipo, categoria, descricao, valor, data, forma_pagamento, colaborador_id, ordem_id, orcamento_id, criado_por, status, parcela)
-    VALUES ('entrada', 'servico', ?, ?, ?, ?, ?, ?, ?, ?, 'pago', ?)`)
-    .bind(desc, valor, validarData(b.data), forma, o.colaborador_id, id, aprovado ? aprovado.id : null, eu.id, vezes > 1 ? `${vezes}x cartão` : null).run();
+  const r = await env.DB.prepare(`INSERT INTO lancamentos (empresa_id, tipo, categoria, descricao, valor, data, forma_pagamento, colaborador_id, ordem_id, orcamento_id, criado_por, status, parcela)
+    VALUES (?, 'entrada', 'servico', ?, ?, ?, ?, ?, ?, ?, ?, 'pago', ?)`)
+    .bind(env.E, desc, valor, validarData(b.data), forma, o.colaborador_id, id, aprovado ? aprovado.id : null, eu.id, vezes > 1 ? `${vezes}x cartão` : null).run();
   return json({ ...(await detalheOrdem(env, id)), lancamento_id: r.meta.last_row_id });
 }
 
@@ -1141,15 +1459,15 @@ async function parcelarOrdem(req, env, eu, id) {
   const lista = Array.isArray(b.parcelas) ? b.parcelas.slice(0, 24) : [];
   if (!lista.length) throw erro(400, 'Informe as parcelas.');
   const forma = FORMAS_PAGAMENTO.includes(b.forma_pagamento) ? b.forma_pagamento : null;
-  const aprovado = await env.DB.prepare("SELECT id FROM orcamentos WHERE ordem_id = ? AND status = 'aprovado' ORDER BY id DESC").bind(id).first();
+  const aprovado = await orcamentoAprovado(env, id);
   const base = `entrada #${id} · ${[o.modelo, o.placa].filter(Boolean).join(' · ')} · ${o.cliente_nome}`;
   const ops = lista.map((p, n) => {
     const v = r2(Number(p.valor));
     if (!Number.isFinite(v) || v <= 0) throw erro(400, `Valor inválido na parcela ${n + 1}.`);
     const rotulo = `${n + 1}/${lista.length}`;
-    return env.DB.prepare(`INSERT INTO lancamentos (tipo, categoria, descricao, valor, data, forma_pagamento, colaborador_id, ordem_id, orcamento_id, criado_por, status, parcela)
-      VALUES ('entrada', 'servico', ?, ?, ?, ?, ?, ?, ?, ?, 'pendente', ?)`)
-      .bind(`Parcela ${rotulo} · ${base}`, v, validarData(p.data), forma, o.colaborador_id, id, aprovado ? aprovado.id : null, eu.id, rotulo);
+    return env.DB.prepare(`INSERT INTO lancamentos (empresa_id, tipo, categoria, descricao, valor, data, forma_pagamento, colaborador_id, ordem_id, orcamento_id, criado_por, status, parcela)
+      VALUES (?, 'entrada', 'servico', ?, ?, ?, ?, ?, ?, ?, ?, 'pendente', ?)`)
+      .bind(env.E, `Parcela ${rotulo} · ${base}`, v, validarData(p.data), forma, o.colaborador_id, id, aprovado ? aprovado.id : null, eu.id, rotulo);
   });
   await env.DB.batch(ops);
   return json(await detalheOrdem(env, id));
@@ -1158,39 +1476,35 @@ async function parcelarOrdem(req, env, eu, id) {
 // Dar baixa numa parcela a receber (o cliente pagou)
 async function baixarParcela(req, env, id) {
   const b = await corpo(req);
-  const l = await env.DB.prepare("SELECT * FROM lancamentos WHERE id = ? AND status = 'pendente'").bind(id).first();
+  const l = await env.DB.prepare("SELECT * FROM lancamentos WHERE id = ? AND empresa_id = ? AND status = 'pendente'").bind(id, env.E).first();
   if (!l) throw erro(404, 'Parcela não encontrada ou já recebida.');
   const forma = FORMAS_PAGAMENTO.includes(b.forma_pagamento) ? b.forma_pagamento : (l.forma_pagamento || 'pix');
   const valor = b.valor !== undefined && b.valor !== '' ? r2(Number(b.valor)) : l.valor;
   if (!Number.isFinite(valor) || valor <= 0) throw erro(400, 'Valor inválido.');
-  await env.DB.prepare("UPDATE lancamentos SET status = 'pago', data = ?, forma_pagamento = ?, valor = ? WHERE id = ?").bind(validarData(b.data), forma, valor, id).run();
+  await env.DB.prepare("UPDATE lancamentos SET status = 'pago', data = ?, forma_pagamento = ?, valor = ? WHERE id = ? AND empresa_id = ?").bind(validarData(b.data), forma, valor, id, env.E).run();
   return l.ordem_id ? json(await detalheOrdem(env, l.ordem_id)) : json({ ok: true });
 }
 
 async function enviarComprovante(req, env, id) {
   if (!env.ARQUIVOS) throw erro(500, 'Bucket R2 não vinculado ao Worker (binding ARQUIVOS).');
-  const l = await env.DB.prepare('SELECT id, ordem_id, comprovante_key FROM lancamentos WHERE id = ?').bind(id).first();
+  const l = await env.DB.prepare('SELECT id, ordem_id, comprovante_key FROM lancamentos WHERE id = ? AND empresa_id = ?').bind(id, env.E).first();
   if (!l) throw erro(404, 'Lançamento não encontrado.');
-  const tipos = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'application/pdf': 'pdf' };
-  const tipo = (req.headers.get('Content-Type') || '').split(';')[0].trim();
-  if (!tipos[tipo]) throw erro(400, 'Envie o comprovante em JPG, PNG, WEBP ou PDF.');
+  const { tipo, ext } = tipoImagem(req, true);
   const dados = await req.arrayBuffer();
   if (!dados.byteLength) throw erro(400, 'Arquivo vazio.');
   if (dados.byteLength > FOTO_MAX_BYTES) throw erro(400, 'Comprovante maior que 5 MB.');
-  const key = `comprovantes/${l.ordem_id ? 'ordem-' + l.ordem_id : 'geral'}/${id}-${tokenAleatorio().slice(0, 12)}.${tipos[tipo]}`;
+  const key = `e${env.E}/comprovantes/${l.ordem_id ? 'ordem-' + l.ordem_id : 'geral'}/${id}-${tokenAleatorio().slice(0, 12)}.${ext}`;
   await env.ARQUIVOS.put(key, dados, { httpMetadata: { contentType: tipo } });
-  await env.DB.prepare('UPDATE lancamentos SET comprovante_key = ? WHERE id = ?').bind(key, id).run();
+  await env.DB.prepare('UPDATE lancamentos SET comprovante_key = ? WHERE id = ? AND empresa_id = ?').bind(key, id, env.E).run();
   if (l.comprovante_key) await env.ARQUIVOS.delete(l.comprovante_key);
   return l.ordem_id ? json(await detalheOrdem(env, l.ordem_id)) : json({ ok: true });
 }
 
 async function servirComprovante(env, id) {
-  const l = await env.DB.prepare('SELECT comprovante_key FROM lancamentos WHERE id = ?').bind(id).first();
+  const l = await env.DB.prepare('SELECT comprovante_key FROM lancamentos WHERE id = ? AND empresa_id = ?').bind(id, env.E).first();
   if (!l || !l.comprovante_key) throw erro(404, 'Comprovante não encontrado.');
   return respostaArquivo(env, l.comprovante_key);
 }
-
-function moedaTxt(v) { return 'R$ ' + Number(v || 0).toFixed(2).replace('.', ','); }
 
 async function criarLancamento(req, env, eu) {
   const b = await corpo(req);
@@ -1200,29 +1514,30 @@ async function criarLancamento(req, env, eu) {
   if (!Number.isFinite(valor) || valor <= 0 || valor > 1e7) throw erro(400, 'Informe um valor maior que zero.');
   const descricao = String(b.descricao || '').trim().slice(0, 200);
   if (descricao.length < 3) throw erro(400, 'Escreva uma descrição (ex.: conta de luz de novembro).');
-  await env.DB.prepare(`INSERT INTO lancamentos (tipo, categoria, descricao, valor, data, forma_pagamento, colaborador_id, referencia, criado_por)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .bind(tipo, b.categoria, descricao, valor, validarData(b.data), FORMAS_PAGAMENTO.includes(b.forma_pagamento) ? b.forma_pagamento : null,
-      b.colaborador_id ? Number(b.colaborador_id) : null, String(b.referencia || '').slice(0, 7) || null, eu.id).run();
+  const colab = await colabDaEmpresa(env, b.colaborador_id);
+  await env.DB.prepare(`INSERT INTO lancamentos (empresa_id, tipo, categoria, descricao, valor, data, forma_pagamento, colaborador_id, referencia, criado_por)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(env.E, tipo, b.categoria, descricao, valor, validarData(b.data), FORMAS_PAGAMENTO.includes(b.forma_pagamento) ? b.forma_pagamento : null,
+      colab, String(b.referencia || '').slice(0, 7) || null, eu.id).run();
   return json({ ok: true }, 201);
 }
 
 async function excluirLancamento(env, id) {
-  const l = await env.DB.prepare('SELECT comprovante_key FROM lancamentos WHERE id = ?').bind(id).first();
-  if (l && l.comprovante_key && env.ARQUIVOS) await env.ARQUIVOS.delete(l.comprovante_key);
-  const r = await env.DB.prepare('DELETE FROM lancamentos WHERE id = ?').bind(id).run();
-  if (!r.meta.changes) throw erro(404, 'Lançamento não encontrado.');
+  const l = await env.DB.prepare('SELECT comprovante_key FROM lancamentos WHERE id = ? AND empresa_id = ?').bind(id, env.E).first();
+  if (!l) throw erro(404, 'Lançamento não encontrado.');
+  if (l.comprovante_key && env.ARQUIVOS) await env.ARQUIVOS.delete(l.comprovante_key);
+  await env.DB.prepare('DELETE FROM lancamentos WHERE id = ? AND empresa_id = ?').bind(id, env.E).run();
   return json({ ok: true });
 }
 
 async function equipeDoMes(env, mes) {
   const inicio = mes + '-01', fim = mes + '-31';
   const [us, fat, pagos] = await env.DB.batch([
-    env.DB.prepare('SELECT id, nome, salario, comissao_tipo, comissao_valor, excluido, ativo FROM usuarios ORDER BY nome'),
+    env.DB.prepare('SELECT id, nome, salario, comissao_tipo, comissao_valor, excluido, ativo FROM usuarios WHERE empresa_id = ? ORDER BY nome').bind(env.E),
     env.DB.prepare(`SELECT colaborador_id, COUNT(DISTINCT ordem_id) AS carros, COALESCE(SUM(valor), 0) AS faturado
-      FROM lancamentos WHERE tipo = 'entrada' AND categoria = 'servico' AND status = 'pago' AND data BETWEEN ? AND ? AND colaborador_id IS NOT NULL GROUP BY colaborador_id`).bind(inicio, fim),
+      FROM lancamentos WHERE empresa_id = ? AND tipo = 'entrada' AND categoria = 'servico' AND status = 'pago' AND data BETWEEN ? AND ? AND colaborador_id IS NOT NULL GROUP BY colaborador_id`).bind(env.E, inicio, fim),
     env.DB.prepare(`SELECT colaborador_id, categoria, COALESCE(SUM(valor), 0) AS pago FROM lancamentos
-      WHERE tipo = 'saida' AND categoria IN ('salario', 'comissao') AND referencia = ? GROUP BY colaborador_id, categoria`).bind(mes)
+      WHERE empresa_id = ? AND tipo = 'saida' AND categoria IN ('salario', 'comissao') AND referencia = ? GROUP BY colaborador_id, categoria`).bind(env.E, mes)
   ]);
   return us.results.map(u => {
     const f = fat.results.find(x => x.colaborador_id === u.id) || { carros: 0, faturado: 0 };
@@ -1238,12 +1553,12 @@ async function financeiro(env, mes) {
   if (!/^\d{4}-\d{2}$/.test(mes)) throw erro(400, 'Mês inválido.');
   const inicio = mes + '-01', fim = mes + '-31';
   const lanc = await env.DB.prepare(`SELECT l.*, u.nome AS colaborador_nome FROM lancamentos l LEFT JOIN usuarios u ON u.id = l.colaborador_id
-    WHERE l.data BETWEEN ? AND ? ORDER BY l.data DESC, l.id DESC`).bind(inicio, fim).all();
+    WHERE l.empresa_id = ? AND l.data BETWEEN ? AND ? ORDER BY l.data DESC, l.id DESC`).bind(env.E, inicio, fim).all();
   const pagos = lanc.results.filter(l => l.status !== 'pendente');
   const entradas = r2(pagos.filter(l => l.tipo === 'entrada').reduce((a, l) => a + l.valor, 0));
   const saidas = r2(pagos.filter(l => l.tipo === 'saida').reduce((a, l) => a + l.valor, 0));
   const aReceber = await env.DB.prepare(`SELECT l.id, l.valor, l.data, l.descricao, l.parcela, l.ordem_id, l.forma_pagamento FROM lancamentos l
-    WHERE l.status = 'pendente' ORDER BY l.data, l.id LIMIT 200`).all();
+    WHERE l.empresa_id = ? AND l.status = 'pendente' ORDER BY l.data, l.id LIMIT 200`).bind(env.E).all();
   const porCategoria = {};
   for (const l of pagos) {
     const k = l.tipo + ':' + l.categoria;
@@ -1271,20 +1586,20 @@ async function pagarColaborador(req, env, eu) {
   const valor = b.valor !== undefined && b.valor !== '' ? r2(Number(b.valor)) : falta;
   if (!Number.isFinite(valor) || valor <= 0) throw erro(400, tipo === 'salario' ? 'Nada a pagar de salário (cadastre o salário em Colaboradores).' : 'Nada a pagar de comissão neste mês.');
   const [ano, m] = mes.split('-');
-  await env.DB.prepare(`INSERT INTO lancamentos (tipo, categoria, descricao, valor, data, colaborador_id, referencia, criado_por)
-    VALUES ('saida', ?, ?, ?, ?, ?, ?, ?)`)
-    .bind(tipo, `${tipo === 'salario' ? 'Salário' : 'Comissão'} ${m}/${ano} · ${u.nome}`, valor, hojeSP().data, u.id, mes, eu.id).run();
+  await env.DB.prepare(`INSERT INTO lancamentos (empresa_id, tipo, categoria, descricao, valor, data, colaborador_id, referencia, criado_por)
+    VALUES (?, 'saida', ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(env.E, tipo, `${tipo === 'salario' ? 'Salário' : 'Comissão'} ${m}/${ano} · ${u.nome}`, valor, hojeSP().data, u.id, mes, eu.id).run();
   return financeiro(env, mes);
 }
 
 // ============================================================
-// ETAPA 5 — checklist de entrega, relatórios, backup e LGPD
+// Checklist de entrega, relatórios, backup e LGPD
 // ============================================================
 
 // ---------------- Checklist de entrega ----------------
 async function salvarChecklist(req, env, eu, id) {
   const b = await corpo(req);
-  const o = await env.DB.prepare('SELECT id, entrega_token FROM ordens WHERE id = ?').bind(id).first();
+  const o = await env.DB.prepare('SELECT id, entrega_token FROM ordens WHERE id = ? AND empresa_id = ?').bind(id, env.E).first();
   if (!o) throw erro(404, 'Entrada não encontrada.');
   const itens = (Array.isArray(b.itens) ? b.itens : []).slice(0, 40).map(i => ({
     item: String(i.item || '').trim().slice(0, 120),
@@ -1293,47 +1608,50 @@ async function salvarChecklist(req, env, eu, id) {
   })).filter(i => i.item);
   if (!itens.length) throw erro(400, 'O checklist precisa de pelo menos um item.');
   const token = o.entrega_token || tokenAleatorio().slice(0, 48);
-  await env.DB.prepare("UPDATE ordens SET checklist = ?, checklist_obs = ?, checklist_em = datetime('now'), checklist_por = ?, entrega_token = ? WHERE id = ?")
-    .bind(JSON.stringify(itens), String(b.obs || '').trim().slice(0, 500) || null, eu.id, token, id).run();
+  await env.DB.prepare("UPDATE ordens SET checklist = ?, checklist_obs = ?, checklist_em = datetime('now'), checklist_por = ?, entrega_token = ? WHERE id = ? AND empresa_id = ?")
+    .bind(JSON.stringify(itens), String(b.obs || '').trim().slice(0, 500) || null, eu.id, token, id, env.E).run();
   return json(await detalheOrdem(env, id));
 }
 
 async function enviarFotoEntrega(req, env, ordemId) {
   if (!env.ARQUIVOS) throw erro(500, 'Bucket R2 não vinculado ao Worker (binding ARQUIVOS).');
-  const o = await env.DB.prepare('SELECT id FROM ordens WHERE id = ?').bind(ordemId).first();
+  const o = await env.DB.prepare('SELECT id FROM ordens WHERE id = ? AND empresa_id = ?').bind(ordemId, env.E).first();
   if (!o) throw erro(404, 'Entrada não encontrada.');
-  const tipos = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
-  const tipo = (req.headers.get('Content-Type') || '').split(';')[0].trim();
-  if (!tipos[tipo]) throw erro(400, 'Envie a foto em JPG, PNG ou WEBP.');
+  const { tipo, ext } = tipoImagem(req);
   const dados = await req.arrayBuffer();
   if (!dados.byteLength || dados.byteLength > FOTO_MAX_BYTES) throw erro(400, 'Foto vazia ou maior que 5 MB.');
-  const key = `fotos/ordem-${ordemId}/entrega-${tokenAleatorio().slice(0, 16)}.${tipos[tipo]}`;
+  const key = `e${env.E}/fotos/ordem-${ordemId}/entrega-${tokenAleatorio().slice(0, 16)}.${ext}`;
   await env.ARQUIVOS.put(key, dados, { httpMetadata: { contentType: tipo } });
-  const r = await env.DB.prepare('INSERT INTO fotos_entrega (ordem_id, arquivo_key) VALUES (?, ?)').bind(ordemId, key).run();
+  const r = await env.DB.prepare('INSERT INTO fotos_entrega (empresa_id, ordem_id, arquivo_key) VALUES (?, ?, ?)').bind(env.E, ordemId, key).run();
   return json({ id: r.meta.last_row_id }, 201);
 }
 
 async function servirFotoEntrega(env, id) {
-  const f = await env.DB.prepare('SELECT arquivo_key FROM fotos_entrega WHERE id = ?').bind(id).first();
+  const f = await env.DB.prepare('SELECT arquivo_key FROM fotos_entrega WHERE id = ? AND empresa_id = ?').bind(id, env.E).first();
   if (!f) throw erro(404, 'Foto não encontrada.');
   return respostaArquivo(env, f.arquivo_key);
 }
 
 async function excluirFotoEntrega(env, id) {
-  const f = await env.DB.prepare('SELECT arquivo_key FROM fotos_entrega WHERE id = ?').bind(id).first();
+  const f = await env.DB.prepare('SELECT arquivo_key FROM fotos_entrega WHERE id = ? AND empresa_id = ?').bind(id, env.E).first();
   if (!f) throw erro(404, 'Foto não encontrada.');
   if (env.ARQUIVOS) await env.ARQUIVOS.delete(f.arquivo_key);
-  await env.DB.prepare('DELETE FROM fotos_entrega WHERE id = ?').bind(id).run();
+  await env.DB.prepare('DELETE FROM fotos_entrega WHERE id = ? AND empresa_id = ?').bind(id, env.E).run();
   return json({ ok: true });
 }
 
-async function entregaPublica(env, token) {
-  const o = await env.DB.prepare('SELECT id FROM ordens WHERE entrega_token = ?').bind(token).first();
+async function envDaEntrega(env, token) {
+  const o = await env.DB.prepare('SELECT id, empresa_id, entrega_confirmada_em FROM ordens WHERE entrega_token = ? /*todas-empresas: o token é a chave*/').bind(token).first();
   if (!o) throw erro(404, 'Relatório de entrega não encontrado.');
-  const d = await detalheOrdem(env, o.id);
-  const e = await lerEmpresa(env);
+  return { envE: comEmpresa(env, o.empresa_id), o };
+}
+
+async function entregaPublica(env, token) {
+  const { envE, o } = await envDaEntrega(env, token);
+  const d = await detalheOrdem(envE, o.id);
+  const e = await lerEmpresa(envE);
   return json({
-    empresa: { nome_fantasia: e.nome_fantasia, cor_principal: e.cor_principal, logo_key: e.logo_key, whatsapp: e.whatsapp, endereco: e.endereco, horario: e.horario },
+    empresa: marcaPublica(e),
     entrega: {
       numero: d.id, cliente: String(d.cliente_nome).split(' ')[0], veiculo: [d.marca, d.modelo, d.ano].filter(Boolean).join(' '), placa: d.placa,
       entrada_em: d.entrada_em, checklist_em: d.checklist_em, confirmada_em: d.entrega_confirmada_em, status: d.status,
@@ -1344,35 +1662,36 @@ async function entregaPublica(env, token) {
 }
 
 async function confirmarEntrega(env, token) {
-  const o = await env.DB.prepare('SELECT id, entrega_confirmada_em FROM ordens WHERE entrega_token = ?').bind(token).first();
-  if (!o) throw erro(404, 'Relatório de entrega não encontrado.');
-  if (!o.entrega_confirmada_em) await env.DB.prepare("UPDATE ordens SET entrega_confirmada_em = datetime('now') WHERE id = ?").bind(o.id).run();
+  const { envE, o } = await envDaEntrega(env, token);
+  if (!o.entrega_confirmada_em) await env.DB.prepare("UPDATE ordens SET entrega_confirmada_em = datetime('now') WHERE id = ? AND empresa_id = ?").bind(o.id, envE.E).run();
   return entregaPublica(env, token);
 }
 
 async function fotoEntregaPublica(env, token, fotoId) {
-  const f = await env.DB.prepare('SELECT f.arquivo_key FROM fotos_entrega f JOIN ordens o ON o.id = f.ordem_id WHERE f.id = ? AND o.entrega_token = ?').bind(fotoId, token).first();
+  const f = await env.DB.prepare(`SELECT f.arquivo_key FROM fotos_entrega f JOIN ordens o ON o.id = f.ordem_id AND o.empresa_id = f.empresa_id
+    WHERE f.id = ? AND o.entrega_token = ? /*todas-empresas: o token é a chave*/`).bind(fotoId, token).first();
   if (!f) throw erro(404, 'Foto não encontrada.');
   return respostaArquivo(env, f.arquivo_key);
 }
 
 async function fotoAvariaEntregaPublica(env, token, fotoId) {
-  const f = await env.DB.prepare(`SELECT f.arquivo_key FROM fotos f JOIN avarias a ON a.id = f.avaria_id JOIN ordens o ON o.id = a.ordem_id
-    WHERE f.id = ? AND o.entrega_token = ?`).bind(fotoId, token).first();
+  const f = await env.DB.prepare(`SELECT f.arquivo_key FROM fotos f JOIN avarias a ON a.id = f.avaria_id JOIN ordens o ON o.id = a.ordem_id AND o.empresa_id = f.empresa_id
+    WHERE f.id = ? AND o.entrega_token = ? /*todas-empresas: o token é a chave*/`).bind(fotoId, token).first();
   if (!f) throw erro(404, 'Foto não encontrada.');
   return respostaArquivo(env, f.arquivo_key);
 }
 
 // ---------------- Relatórios ----------------
 async function relatorioEmpresa(env, de, ate) {
+  const E = env.E;
   const [lanc, formas, carros, ordensPer, servicos, receber] = await env.DB.batch([
-    env.DB.prepare("SELECT tipo, categoria, COALESCE(SUM(valor),0) AS total, COUNT(*) AS n FROM lancamentos WHERE status = 'pago' AND data BETWEEN ? AND ? GROUP BY tipo, categoria").bind(de, ate),
-    env.DB.prepare("SELECT forma_pagamento, COALESCE(SUM(valor),0) AS total FROM lancamentos WHERE status = 'pago' AND tipo = 'entrada' AND data BETWEEN ? AND ? GROUP BY forma_pagamento").bind(de, ate),
-    env.DB.prepare("SELECT COUNT(DISTINCT ordem_id) AS n, COALESCE(SUM(valor),0) AS total FROM lancamentos WHERE status = 'pago' AND tipo = 'entrada' AND categoria = 'servico' AND ordem_id IS NOT NULL AND data BETWEEN ? AND ?").bind(de, ate),
-    env.DB.prepare("SELECT status, COUNT(*) AS n FROM ordens WHERE date(entrada_em) BETWEEN ? AND ? GROUP BY status").bind(de, ate),
+    env.DB.prepare("SELECT tipo, categoria, COALESCE(SUM(valor),0) AS total, COUNT(*) AS n FROM lancamentos WHERE empresa_id = ? AND status = 'pago' AND data BETWEEN ? AND ? GROUP BY tipo, categoria").bind(E, de, ate),
+    env.DB.prepare("SELECT forma_pagamento, COALESCE(SUM(valor),0) AS total FROM lancamentos WHERE empresa_id = ? AND status = 'pago' AND tipo = 'entrada' AND data BETWEEN ? AND ? GROUP BY forma_pagamento").bind(E, de, ate),
+    env.DB.prepare("SELECT COUNT(DISTINCT ordem_id) AS n, COALESCE(SUM(valor),0) AS total FROM lancamentos WHERE empresa_id = ? AND status = 'pago' AND tipo = 'entrada' AND categoria = 'servico' AND ordem_id IS NOT NULL AND data BETWEEN ? AND ?").bind(E, de, ate),
+    env.DB.prepare("SELECT status, COUNT(*) AS n FROM ordens WHERE empresa_id = ? AND date(entrada_em) BETWEEN ? AND ? GROUP BY status").bind(E, de, ate),
     env.DB.prepare(`SELECT i.nome, COUNT(*) AS n, COALESCE(SUM(i.preco_final),0) AS total FROM orcamento_itens i JOIN orcamentos o ON o.id = i.orcamento_id
-      WHERE o.status = 'aprovado' AND date(COALESCE(o.respondido_em, o.criado_em)) BETWEEN ? AND ? GROUP BY i.nome ORDER BY total DESC LIMIT 15`).bind(de, ate),
-    env.DB.prepare("SELECT COALESCE(SUM(valor),0) AS total, COALESCE(SUM(CASE WHEN data < ? THEN valor ELSE 0 END),0) AS vencido, COUNT(*) AS n FROM lancamentos WHERE status = 'pendente'").bind(hojeSP().data)
+      WHERE o.empresa_id = ? AND o.status = 'aprovado' AND date(COALESCE(o.respondido_em, o.criado_em)) BETWEEN ? AND ? GROUP BY i.nome ORDER BY total DESC LIMIT 15`).bind(E, de, ate),
+    env.DB.prepare("SELECT COALESCE(SUM(valor),0) AS total, COALESCE(SUM(CASE WHEN data < ? THEN valor ELSE 0 END),0) AS vencido, COUNT(*) AS n FROM lancamentos WHERE empresa_id = ? AND status = 'pendente'").bind(hojeSP().data, E)
   ]);
   const entradas = r2(lanc.results.filter(l => l.tipo === 'entrada').reduce((a, l) => a + l.total, 0));
   const saidas = r2(lanc.results.filter(l => l.tipo === 'saida').reduce((a, l) => a + l.total, 0));
@@ -1393,21 +1712,21 @@ async function relatorioClientes(env, de, ate) {
       (SELECT COALESCE(SUM(l.valor),0) FROM lancamentos l JOIN ordens o ON o.id = l.ordem_id WHERE o.cliente_id = c.id AND l.tipo = 'entrada' AND l.status = 'pago' AND l.data BETWEEN ?1 AND ?2) AS pago,
       (SELECT COALESCE(SUM(l.valor),0) FROM lancamentos l JOIN ordens o ON o.id = l.ordem_id WHERE o.cliente_id = c.id AND l.tipo = 'entrada' AND l.status = 'pendente') AS a_receber,
       (SELECT MAX(o.entrada_em) FROM ordens o WHERE o.cliente_id = c.id) AS ultima_visita
-    FROM clientes c ORDER BY pago DESC, visitas DESC, c.nome LIMIT 500`).bind(de, ate).all();
+    FROM clientes c WHERE c.empresa_id = ?3 ORDER BY pago DESC, visitas DESC, c.nome LIMIT 500`).bind(de, ate, env.E).all();
   return json({ de, ate, clientes: r.results.filter(c => c.visitas || c.pago || c.a_receber).map(c => ({ ...c, pago: r2(c.pago), a_receber: r2(c.a_receber) })) });
 }
 
 async function relatorioCliente(env, id) {
-  const c = await env.DB.prepare('SELECT * FROM clientes WHERE id = ?').bind(id).first();
+  const c = await env.DB.prepare('SELECT * FROM clientes WHERE id = ? AND empresa_id = ?').bind(id, env.E).first();
   if (!c) throw erro(404, 'Cliente não encontrado.');
   const [veic, ordens, lanc, orc] = await env.DB.batch([
-    env.DB.prepare('SELECT * FROM veiculos WHERE cliente_id = ?').bind(id),
+    env.DB.prepare('SELECT * FROM veiculos WHERE cliente_id = ? AND empresa_id = ?').bind(id, env.E),
     env.DB.prepare(`SELECT o.id, o.status, o.entrada_em, o.saida_em, o.valor_combinado, v.modelo, v.placa,
       (SELECT total FROM orcamentos q WHERE q.ordem_id = o.id AND q.status = 'aprovado' ORDER BY q.id DESC LIMIT 1) AS orcado
-      FROM ordens o JOIN veiculos v ON v.id = o.veiculo_id WHERE o.cliente_id = ? ORDER BY o.id DESC`).bind(id),
+      FROM ordens o JOIN veiculos v ON v.id = o.veiculo_id WHERE o.cliente_id = ? AND o.empresa_id = ? ORDER BY o.id DESC`).bind(id, env.E),
     env.DB.prepare(`SELECT l.id, l.valor, l.data, l.status, l.forma_pagamento, l.parcela, l.ordem_id, l.descricao, l.comprovante_key IS NOT NULL AS tem_comprovante
-      FROM lancamentos l JOIN ordens o ON o.id = l.ordem_id WHERE o.cliente_id = ? AND l.tipo = 'entrada' ORDER BY l.data DESC, l.id DESC`).bind(id),
-    env.DB.prepare('SELECT id, status, total, criado_em FROM orcamentos WHERE cliente_id = ? ORDER BY id DESC').bind(id)
+      FROM lancamentos l JOIN ordens o ON o.id = l.ordem_id WHERE o.cliente_id = ? AND l.empresa_id = ? AND l.tipo = 'entrada' ORDER BY l.data DESC, l.id DESC`).bind(id, env.E),
+    env.DB.prepare('SELECT id, status, total, criado_em FROM orcamentos WHERE cliente_id = ? AND empresa_id = ? ORDER BY id DESC').bind(id, env.E)
   ]);
   const pago = r2(lanc.results.filter(l => l.status === 'pago').reduce((a, l) => a + l.valor, 0));
   const aReceber = r2(lanc.results.filter(l => l.status === 'pendente').reduce((a, l) => a + l.valor, 0));
@@ -1416,12 +1735,12 @@ async function relatorioCliente(env, id) {
 }
 
 async function comissoesPorCarro(env, colaboradorId, de, ate) {
-  const u = await env.DB.prepare('SELECT id, nome, salario, comissao_tipo, comissao_valor, excluido FROM usuarios WHERE id = ?').bind(colaboradorId).first();
+  const u = await env.DB.prepare('SELECT id, nome, salario, comissao_tipo, comissao_valor, excluido FROM usuarios WHERE id = ? AND empresa_id = ?').bind(colaboradorId, env.E).first();
   if (!u) throw erro(404, 'Funcionário não encontrado.');
   const r = await env.DB.prepare(`SELECT l.ordem_id, MIN(l.data) AS data, COALESCE(SUM(l.valor),0) AS recebido, v.modelo, v.placa, c.nome AS cliente
     FROM lancamentos l LEFT JOIN ordens o ON o.id = l.ordem_id LEFT JOIN veiculos v ON v.id = o.veiculo_id LEFT JOIN clientes c ON c.id = o.cliente_id
-    WHERE l.colaborador_id = ? AND l.tipo = 'entrada' AND l.categoria = 'servico' AND l.status = 'pago' AND l.data BETWEEN ? AND ?
-    GROUP BY l.ordem_id ORDER BY data`).bind(colaboradorId, de, ate).all();
+    WHERE l.empresa_id = ? AND l.colaborador_id = ? AND l.tipo = 'entrada' AND l.categoria = 'servico' AND l.status = 'pago' AND l.data BETWEEN ? AND ?
+    GROUP BY l.ordem_id ORDER BY data`).bind(env.E, colaboradorId, de, ate).all();
   const fixo = u.comissao_tipo === 'fixo';
   const carros = r.results.map(x => ({ ...x, recebido: r2(x.recebido),
     comissao: r2(fixo ? (x.ordem_id ? u.comissao_valor : 0) : x.recebido * u.comissao_valor / 100) }));
@@ -1432,9 +1751,9 @@ async function comissoesPorCarro(env, colaboradorId, de, ate) {
 }
 
 async function relatorioFuncionarios(env, de, ate) {
-  const us = await env.DB.prepare('SELECT id FROM usuarios ORDER BY nome').all();
+  const us = await env.DB.prepare('SELECT id FROM usuarios WHERE empresa_id = ? ORDER BY nome').bind(env.E).all();
   const pagos = await env.DB.prepare(`SELECT colaborador_id, categoria, COALESCE(SUM(valor),0) AS total FROM lancamentos
-    WHERE tipo = 'saida' AND categoria IN ('salario','comissao') AND status = 'pago' AND data BETWEEN ? AND ? GROUP BY colaborador_id, categoria`).bind(de, ate).all();
+    WHERE empresa_id = ? AND tipo = 'saida' AND categoria IN ('salario','comissao') AND status = 'pago' AND data BETWEEN ? AND ? GROUP BY colaborador_id, categoria`).bind(env.E, de, ate).all();
   const lista = [];
   for (const { id } of us.results) {
     const c = await comissoesPorCarro(env, id, de, ate);
@@ -1451,7 +1770,7 @@ async function relacaoPagamento(env, id, mes) {
   if (!/^\d{4}-\d{2}$/.test(mes)) throw erro(400, 'Mês inválido.');
   const c = await comissoesPorCarro(env, id, mes + '-01', mes + '-31');
   const pg = await env.DB.prepare(`SELECT id, categoria, valor, data, descricao, forma_pagamento, comprovante_key IS NOT NULL AS tem_comprovante FROM lancamentos
-    WHERE tipo = 'saida' AND categoria IN ('salario','comissao') AND colaborador_id = ? AND referencia = ? ORDER BY data, id`).bind(id, mes).all();
+    WHERE empresa_id = ? AND tipo = 'saida' AND categoria IN ('salario','comissao') AND colaborador_id = ? AND referencia = ? ORDER BY data, id`).bind(env.E, id, mes).all();
   const pagoSal = r2(pg.results.filter(x => x.categoria === 'salario').reduce((a, x) => a + x.valor, 0));
   const pagoCom = r2(pg.results.filter(x => x.categoria === 'comissao').reduce((a, x) => a + x.valor, 0));
   const devido = r2(c.u.salario + c.comissao);
@@ -1463,25 +1782,28 @@ async function relacaoPagamento(env, id, mes) {
 }
 
 // ---------------- Backup e LGPD ----------------
+// Só os dados da própria empresa
 async function backup(env) {
-  const tabelas = ['empresa', 'config', 'servicos', 'clientes', 'veiculos', 'ordens', 'avarias', 'fotos', 'fotos_entrega', 'orcamentos', 'orcamento_itens',
+  const tabelas = ['servicos', 'clientes', 'veiculos', 'ordens', 'avarias', 'fotos', 'fotos_entrega', 'orcamentos', 'orcamento_itens',
     'produtos', 'movimentos_estoque', 'lancamentos'];
-  const out = { gerado_em: new Date().toISOString(), aviso: 'Backup dos dados. As fotos e comprovantes ficam no armazenamento de arquivos (R2); aqui vão os caminhos deles.' };
-  out.usuarios = (await env.DB.prepare('SELECT id, nome, usuario, papel, ativo, excluido, salario, comissao_tipo, comissao_valor, criado_em FROM usuarios').all()).results;
-  for (const t of tabelas) out[t] = (await env.DB.prepare(`SELECT * FROM ${t}`).all()).results;
+  const out = { gerado_em: new Date().toISOString(), aviso: 'Backup dos dados da empresa. As fotos e comprovantes ficam no armazenamento de arquivos (R2); aqui vão os caminhos deles.' };
+  out.empresa = await lerEmpresa(env);
+  out.config = await env.DB.prepare('SELECT * FROM config WHERE empresa_id = ?').bind(env.E).first();
+  out.usuarios = (await env.DB.prepare('SELECT id, nome, login, papel, ativo, excluido, salario, comissao_tipo, comissao_valor, criado_em FROM usuarios WHERE empresa_id = ?').bind(env.E).all()).results;
+  for (const t of tabelas) out[t] = (await env.DB.prepare(`SELECT * FROM ${t} WHERE empresa_id = ?`).bind(env.E).all()).results;
   return new Response(JSON.stringify(out, null, 1), { headers: { 'Content-Type': 'application/json; charset=utf-8',
     'Content-Disposition': `attachment; filename="backup-${hojeSP().data}.json"` } });
 }
 
 async function dadosDoCliente(env, id) {
-  const c = await env.DB.prepare('SELECT * FROM clientes WHERE id = ?').bind(id).first();
+  const c = await env.DB.prepare('SELECT * FROM clientes WHERE id = ? AND empresa_id = ?').bind(id, env.E).first();
   if (!c) throw erro(404, 'Cliente não encontrado.');
   const [v, o, a, q, l] = await env.DB.batch([
-    env.DB.prepare('SELECT * FROM veiculos WHERE cliente_id = ?').bind(id),
-    env.DB.prepare('SELECT id, status, km, objetos, observacoes, entrada_em, saida_em, checklist, checklist_obs, entrega_confirmada_em FROM ordens WHERE cliente_id = ?').bind(id),
-    env.DB.prepare('SELECT a.* FROM avarias a JOIN ordens o ON o.id = a.ordem_id WHERE o.cliente_id = ?').bind(id),
-    env.DB.prepare('SELECT * FROM orcamentos WHERE cliente_id = ?').bind(id),
-    env.DB.prepare("SELECT l.id, l.valor, l.data, l.status, l.forma_pagamento, l.descricao FROM lancamentos l JOIN ordens o ON o.id = l.ordem_id WHERE o.cliente_id = ? AND l.tipo = 'entrada'").bind(id)
+    env.DB.prepare('SELECT * FROM veiculos WHERE cliente_id = ? AND empresa_id = ?').bind(id, env.E),
+    env.DB.prepare('SELECT id, status, km, objetos, observacoes, entrada_em, saida_em, checklist, checklist_obs, entrega_confirmada_em FROM ordens WHERE cliente_id = ? AND empresa_id = ?').bind(id, env.E),
+    env.DB.prepare('SELECT a.* FROM avarias a JOIN ordens o ON o.id = a.ordem_id WHERE o.cliente_id = ? AND a.empresa_id = ?').bind(id, env.E),
+    env.DB.prepare('SELECT * FROM orcamentos WHERE cliente_id = ? AND empresa_id = ?').bind(id, env.E),
+    env.DB.prepare("SELECT l.id, l.valor, l.data, l.status, l.forma_pagamento, l.descricao FROM lancamentos l JOIN ordens o ON o.id = l.ordem_id WHERE o.cliente_id = ? AND l.empresa_id = ? AND l.tipo = 'entrada'").bind(id, env.E)
   ]);
   const dados = { exportado_em: new Date().toISOString(), cliente: c, veiculos: v.results, atendimentos: o.results, avarias: a.results, orcamentos: q.results, pagamentos: l.results };
   return new Response(JSON.stringify(dados, null, 1), { headers: { 'Content-Type': 'application/json; charset=utf-8',
@@ -1490,22 +1812,24 @@ async function dadosDoCliente(env, id) {
 
 // Anonimizar: apaga os dados pessoais e as fotos, mas mantém os valores do financeiro (obrigação contábil)
 async function anonimizarCliente(env, id) {
-  const c = await env.DB.prepare('SELECT nome FROM clientes WHERE id = ?').bind(id).first();
+  const E = env.E;
+  const c = await env.DB.prepare('SELECT nome FROM clientes WHERE id = ? AND empresa_id = ?').bind(id, E).first();
   if (!c) throw erro(404, 'Cliente não encontrado.');
   const novo = `Cliente anonimizado #${id}`;
-  const placas = (await env.DB.prepare("SELECT DISTINCT placa FROM veiculos WHERE cliente_id = ? AND placa IS NOT NULL AND placa <> ''").bind(id).all()).results.map(v => v.placa);
-  const fotos = await env.DB.prepare(`SELECT f.arquivo_key FROM fotos f JOIN avarias a ON a.id = f.avaria_id JOIN ordens o ON o.id = a.ordem_id WHERE o.cliente_id = ?
-    UNION ALL SELECT fe.arquivo_key FROM fotos_entrega fe JOIN ordens o ON o.id = fe.ordem_id WHERE o.cliente_id = ?`).bind(id, id).all();
+  const placas = (await env.DB.prepare("SELECT DISTINCT placa FROM veiculos WHERE cliente_id = ? AND empresa_id = ? AND placa IS NOT NULL AND placa <> ''").bind(id, E).all()).results.map(v => v.placa);
+  const fotos = await env.DB.prepare(`SELECT f.arquivo_key FROM fotos f JOIN avarias a ON a.id = f.avaria_id JOIN ordens o ON o.id = a.ordem_id WHERE o.cliente_id = ? AND f.empresa_id = ?
+    UNION ALL SELECT fe.arquivo_key FROM fotos_entrega fe JOIN ordens o ON o.id = fe.ordem_id WHERE o.cliente_id = ? AND fe.empresa_id = ?`).bind(id, E, id, E).all();
   if (env.ARQUIVOS) for (const f of fotos.results) await env.ARQUIVOS.delete(f.arquivo_key);
+  const ordensDoCliente = 'SELECT id FROM ordens WHERE cliente_id = ? AND empresa_id = ?';
   await env.DB.batch([
-    env.DB.prepare('DELETE FROM fotos WHERE avaria_id IN (SELECT a.id FROM avarias a JOIN ordens o ON o.id = a.ordem_id WHERE o.cliente_id = ?)').bind(id),
-    env.DB.prepare('DELETE FROM fotos_entrega WHERE ordem_id IN (SELECT id FROM ordens WHERE cliente_id = ?)').bind(id),
-    env.DB.prepare('UPDATE clientes SET nome = ?, telefone = NULL, email = NULL, observacoes = NULL WHERE id = ?').bind(novo, id),
-    env.DB.prepare('UPDATE veiculos SET placa = NULL, cor = NULL WHERE cliente_id = ?').bind(id),
-    env.DB.prepare('UPDATE ordens SET objetos = NULL, observacoes = NULL, checklist_obs = NULL, entrega_token = NULL WHERE cliente_id = ?').bind(id),
-    env.DB.prepare('UPDATE orcamentos SET token = ? || id WHERE cliente_id = ?').bind('anonimizado-', id),
-    env.DB.prepare(`UPDATE lancamentos SET descricao = REPLACE(descricao, ?, ?) WHERE ordem_id IN (SELECT id FROM ordens WHERE cliente_id = ?)`).bind(c.nome, novo, id),
-    ...placas.map(pl => env.DB.prepare(`UPDATE lancamentos SET descricao = REPLACE(descricao, ?, 'placa removida') WHERE ordem_id IN (SELECT id FROM ordens WHERE cliente_id = ?)`).bind(pl, id))
+    env.DB.prepare(`DELETE FROM fotos WHERE empresa_id = ? AND avaria_id IN (SELECT id FROM avarias WHERE ordem_id IN (${ordensDoCliente}))`).bind(E, id, E),
+    env.DB.prepare(`DELETE FROM fotos_entrega WHERE empresa_id = ? AND ordem_id IN (${ordensDoCliente})`).bind(E, id, E),
+    env.DB.prepare('UPDATE clientes SET nome = ?, telefone = NULL, email = NULL, observacoes = NULL WHERE id = ? AND empresa_id = ?').bind(novo, id, E),
+    env.DB.prepare('UPDATE veiculos SET placa = NULL, cor = NULL WHERE cliente_id = ? AND empresa_id = ?').bind(id, E),
+    env.DB.prepare('UPDATE ordens SET objetos = NULL, observacoes = NULL, checklist_obs = NULL, entrega_token = NULL WHERE cliente_id = ? AND empresa_id = ?').bind(id, E),
+    env.DB.prepare("UPDATE orcamentos SET token = 'anonimizado-' || id WHERE cliente_id = ? AND empresa_id = ?").bind(id, E),
+    env.DB.prepare(`UPDATE lancamentos SET descricao = REPLACE(descricao, ?, ?) WHERE empresa_id = ? AND ordem_id IN (${ordensDoCliente})`).bind(c.nome, novo, E, id, E),
+    ...placas.map(pl => env.DB.prepare(`UPDATE lancamentos SET descricao = REPLACE(descricao, ?, 'placa removida') WHERE empresa_id = ? AND ordem_id IN (${ordensDoCliente})`).bind(pl, E, id, E))
   ]);
   return json({ ok: true, nome: novo });
 }
@@ -1568,7 +1892,7 @@ function texto(v, max, nome) {
 }
 
 function publico(u) {
-  return { id: u.id, nome: u.nome, usuario: u.usuario, papel: u.papel };
+  return { id: u.id, nome: u.nome, usuario: u.login, papel: u.papel };
 }
 
 async function corpo(req) {

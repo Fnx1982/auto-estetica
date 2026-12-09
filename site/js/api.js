@@ -6,10 +6,17 @@ const API = {
   salvarToken(t) {
     try { t ? localStorage.setItem('ae_token', t) : localStorage.removeItem('ae_token'); } catch { /* navegador bloqueou */ }
   },
+  // código da empresa (fica lembrado no aparelho para o próximo login)
+  codigo() { try { return localStorage.getItem('ae_codigo') || ''; } catch { return ''; } },
+  salvarCodigo(c) { try { c ? localStorage.setItem('ae_codigo', c) : localStorage.removeItem('ae_codigo'); } catch { /* ok */ } },
+  // painel do dono do sistema (admin.html) usa outro token
+  tokenSuper() { try { return localStorage.getItem('ae_super'); } catch { return null; } },
+  salvarTokenSuper(t) { try { t ? localStorage.setItem('ae_super', t) : localStorage.removeItem('ae_super'); } catch { /* ok */ } },
 
   async req(caminho, { metodo = 'GET', corpo, arquivo } = {}) {
     const headers = {};
-    const t = API.token();
+    const ehSuper = caminho.startsWith('/api/super/');
+    const t = ehSuper ? API.tokenSuper() : API.token();
     if (t) headers.Authorization = 'Bearer ' + t;
     let body;
     if (arquivo) { headers['Content-Type'] = arquivo.type; body = arquivo; }
@@ -22,8 +29,14 @@ const API = {
       throw new Error('Sem conexão com o servidor. Confira a internet e o endereço em js/config.js.');
     }
     const dados = await r.json().catch(() => ({}));
-    if (r.status === 401 && caminho !== '/api/login') {
+    if (ehSuper && r.status === 401 && caminho !== '/api/super/login') {
+      API.salvarTokenSuper(null);
+      location.href = 'admin.html';
+      throw new Error(dados.erro || 'Sessão expirada.');
+    }
+    if (!ehSuper && caminho.indexOf('/api/publico/') !== 0 && caminho !== '/api/login' && (r.status === 401 || r.status === 423)) {
       API.salvarToken(null);
+      try { sessionStorage.setItem('ae_aviso', dados.erro || 'Sessão expirada. Entre de novo.'); } catch { /* ok */ }
       location.href = 'index.html';
       throw new Error(dados.erro || 'Sessão expirada.');
     }
@@ -239,7 +252,10 @@ function somarMeses(data, meses) {
 function hojeISO() { return new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' }); }
 
 // ---------- Crédito do desenvolvedor (aparece no menu e nas páginas públicas) ----------
-const CREDITO = { texto: 'Created by @yanszaida', link: 'https://www.instagram.com/yanszaida/' }; 
+const CREDITO = { texto: 'Created by @yanszaida', link: 'https://instagram.com/yanszaida' };
+function linkPolitica(codigo, texto = 'Política de privacidade') {
+  return el('a', { href: 'politica.html' + (codigo ? '?e=' + encodeURIComponent(codigo) : ''), target: '_blank' }, texto);
+}
 function creditoEl(extra) {
   const c = CREDITO.link ? el('a', { href: CREDITO.link, target: '_blank', rel: 'noopener' }, CREDITO.texto) : el('span', {}, CREDITO.texto);
   return el('div', { class: 'credito' }, extra || null, extra ? ' · ' : null, c);

@@ -72,7 +72,7 @@
             el('b', {}, a.peca), a.descricao ? el('span', {}, a.descricao) : null, a.fotos.length ? fotos(a.fotos, 'avarias', a.peca) : null))) : null,
         el('section', { class: 'card' }, confirmacao, msg),
         contato,
-        creditoEl(el('a', { href: 'politica.html', target: '_blank' }, 'Política de privacidade'))].filter(Boolean));
+        creditoEl(linkPolitica(empresa.codigo))].filter(Boolean));
     }
 
     (async () => {

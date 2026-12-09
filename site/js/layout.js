@@ -17,7 +17,7 @@ const ITENS_MENU = [
 async function montarLayout(paginaAtiva, { somenteAdmin = false } = {}) {
   if (!API.token()) { location.href = 'index.html'; return new Promise(() => {}); }
 
-  const { usuario, empresa } = await API.req('/api/me');
+  const { usuario, empresa, suporte } = await API.req('/api/me');
   const admin = usuario.papel === 'admin';
   if (somenteAdmin && !admin) { location.href = 'painel.html'; return new Promise(() => {}); }
 
@@ -37,7 +37,7 @@ async function montarLayout(paginaAtiva, { somenteAdmin = false } = {}) {
     el('div', { class: 'menu-rodape' },
       el('div', {}, 'Logado como ', el('b', {}, usuario.nome), admin ? ' (admin)' : ''),
       el('button', { type: 'button', onclick: sair }, 'Sair'),
-      creditoEl(el('a', { href: 'politica.html', target: '_blank' }, 'Privacidade')))
+      creditoEl(linkPolitica(empresa.codigo, 'Privacidade')))
   );
 
   const topo = el('div', { class: 'topo-mobile' },
@@ -47,6 +47,11 @@ async function montarLayout(paginaAtiva, { somenteAdmin = false } = {}) {
   const app = document.querySelector('.app');
   app.prepend(menu);
   app.prepend(topo);
+  if (suporte) {
+    document.body.prepend(el('div', { class: 'faixa-suporte' },
+      el('b', {}, 'Modo suporte'), ` · ${suporte.nome} acessando ${empresa.nome_fantasia} como administrador. Este acesso fica registrado para a empresa.`,
+      el('button', { type: 'button', onclick: sair }, 'Encerrar suporte')));
+  }
   document.body.style.visibility = 'visible';
   return { usuario, empresa };
 }

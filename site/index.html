@@ -14,26 +14,14 @@
       <div id="marca"></div>
       <h1 id="titulo">Entrar</h1>
 
-      <!-- Login -->
       <form id="form-login" class="card" style="display:none;flex-direction:column;gap:14px">
+        <label>Código da empresa<input name="codigo" autocomplete="organization" autocapitalize="none" spellcheck="false" required placeholder="ex.: lavajato-ze">
+          <span class="dica">Quem cadastrou a empresa passa esse código. Fica salvo neste aparelho.</span></label>
         <label>Usuário<input name="usuario" autocomplete="username" autocapitalize="none" required></label>
         <label>Senha<input name="senha" type="password" autocomplete="current-password" required></label>
         <div id="msg-login" class="msg"></div>
         <button class="botao" type="submit">Entrar</button>
-      </form>
-
-      <!-- Primeiro acesso -->
-      <form id="form-setup" class="card" style="display:none;flex-direction:column;gap:14px">
-        <p class="dica" style="margin:0">Primeiro acesso: crie a empresa e o usuário administrador. A chave de instalação é a que foi cadastrada no Worker.</p>
-        <label>Chave de instalação<input name="chave" type="password" autocomplete="off" required></label>
-        <label>Nome da empresa<input name="empresa_nome" required maxlength="80"></label>
-        <label>Seu nome<input name="nome" required maxlength="80"></label>
-        <label>Usuário<input name="usuario" autocomplete="username" autocapitalize="none" required>
-          <span class="dica">3 a 30 caracteres, sem espaço (ex.: joao.silva)</span></label>
-        <label>Senha<input name="senha" type="password" autocomplete="new-password" minlength="8" required>
-          <span class="dica">Mínimo de 8 caracteres</span></label>
-        <div id="msg-setup" class="msg"></div>
-        <button class="botao" type="submit">Criar e entrar</button>
+        <button class="botao sec" type="button" id="esqueci">Esqueci minha senha</button>
       </form>
 
       <div id="msg-geral" class="msg"></div>
@@ -45,55 +33,63 @@
   <script src="js/api.js"></script>
   <script>
     const formLogin = document.getElementById('form-login');
-    const formSetup = document.getElementById('form-setup');
+    const campoCodigo = formLogin.elements.codigo;
+    let marcaAtual = null;
 
-    document.getElementById('credito').append(creditoEl(el('a', { href: 'politica.html', target: '_blank' }, 'Política de privacidade')));
+    async function carregarMarca(codigo) {
+      try {
+        const s = await API.req('/api/status' + (codigo ? '?e=' + encodeURIComponent(codigo) : ''));
+        marcaAtual = s.empresa;
+        const e = s.empresa || { nome_fantasia: 'Estética Automotiva', cor_principal: '#0EA5E9' };
+        aplicarCor(e.cor_principal);
+        document.getElementById('marca').replaceChildren(logoEl(e));
+        document.getElementById('titulo').textContent = s.empresa ? s.empresa.nome_fantasia : 'Entrar';
+        document.title = s.empresa ? s.empresa.nome_fantasia : 'Entrar';
+        document.getElementById('credito').replaceChildren(creditoEl(linkPolitica(s.empresa && s.empresa.codigo)));
+        return s;
+      } catch (e) { mostrarMsg(document.getElementById('msg-geral'), e.message); return null; }
+    }
 
     async function iniciar() {
       if (API.token()) { location.href = 'painel.html'; return; }
-      try {
-        const s = await API.req('/api/status');
-        aplicarCor(s.empresa.cor_principal);
-        document.getElementById('marca').append(logoEl(s.empresa));
-        document.title = s.empresa.nome_fantasia;
-        if (s.configurado) {
-          document.getElementById('titulo').textContent = s.empresa.nome_fantasia;
-          formLogin.style.display = 'flex';
-        } else {
-          document.getElementById('titulo').textContent = 'Configuração inicial';
-          formSetup.style.display = 'flex';
-        }
-      } catch (e) {
-        mostrarMsg(document.getElementById('msg-geral'), e.message);
+      try { const aviso = sessionStorage.getItem('ae_aviso'); if (aviso) { sessionStorage.removeItem('ae_aviso'); mostrarMsg(document.getElementById('msg-geral'), aviso); } } catch { /* ok */ }
+      const codigo = (param('e') || API.codigo() || '').trim().toLowerCase();
+      if (codigo) campoCodigo.value = codigo;
+      const s = await carregarMarca(codigo);
+      if (!s) return;
+      if (!s.tem_empresas) {
+        document.getElementById('titulo').textContent = 'Sistema ainda não configurado';
+        mostrarMsg(document.getElementById('msg-geral'), 'Nenhuma empresa cadastrada. O dono do sistema precisa entrar em admin.html e cadastrar a primeira empresa.');
+        return;
       }
+      formLogin.style.display = 'flex';
+      (codigo ? formLogin.elements.usuario : campoCodigo).focus();
     }
 
-    async function entrar(usuario, senha, msg) {
-      const r = await API.req('/api/login', { metodo: 'POST', corpo: { usuario, senha } });
-      API.salvarToken(r.token);
-      location.href = 'painel.html';
-    }
+    campoCodigo.addEventListener('change', () => carregarMarca(campoCodigo.value.trim().toLowerCase()));
 
     formLogin.addEventListener('submit', async (ev) => {
       ev.preventDefault();
       const msg = document.getElementById('msg-login');
-      const btn = formLogin.querySelector('button');
+      const btn = formLogin.querySelector('button[type=submit]');
       limparMsg(msg); btn.disabled = true;
       const d = Object.fromEntries(new FormData(formLogin));
-      try { await entrar(d.usuario, d.senha); }
-      catch (e) { mostrarMsg(msg, e.message); btn.disabled = false; }
+      d.codigo = d.codigo.trim().toLowerCase();
+      try {
+        const r = await API.req('/api/login', { metodo: 'POST', corpo: d });
+        API.salvarCodigo(r.codigo);
+        API.salvarToken(r.token);
+        location.href = 'painel.html';
+      } catch (e) { mostrarMsg(msg, e.message); btn.disabled = false; }
     });
 
-    formSetup.addEventListener('submit', async (ev) => {
-      ev.preventDefault();
-      const msg = document.getElementById('msg-setup');
-      const btn = formSetup.querySelector('button');
-      limparMsg(msg); btn.disabled = true;
-      const d = Object.fromEntries(new FormData(formSetup));
-      try {
-        await API.req('/api/setup', { metodo: 'POST', corpo: d });
-        await entrar(d.usuario, d.senha);
-      } catch (e) { mostrarMsg(msg, e.message); btn.disabled = false; }
+    document.getElementById('esqueci').addEventListener('click', () => {
+      const partes = [el('p', {}, 'Por segurança, a senha não é enviada por aqui.'),
+        el('p', { style: 'margin-top:8px' }, el('b', {}, 'Colaborador: '), 'peça ao administrador da sua empresa para criar uma senha nova em Colaboradores.'),
+        el('p', { style: 'margin-top:8px' }, el('b', {}, 'Administrador da empresa: '), 'fale com o suporte do sistema para redefinir.')];
+      if (marcaAtual && marcaAtual.whatsapp) partes.push(el('p', { style: 'margin-top:12px' },
+        el('a', { class: 'botao whats', target: '_blank', rel: 'noopener', href: linkWhats(marcaAtual.whatsapp, 'Olá! Esqueci minha senha do sistema. Meu usuário é: ' + (formLogin.elements.usuario.value || '')) }, 'Pedir ao administrador pelo WhatsApp')));
+      avisar('Esqueci minha senha', el('div', {}, ...partes));
     });
 
     iniciar();

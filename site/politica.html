@@ -78,7 +78,9 @@
     document.getElementById('rodape').append(creditoEl());
     (async () => {
       try {
-        const { empresa: e } = await API.req('/api/status');
+        const cod = param('e') || API.codigo();
+        const { empresa: e } = await API.req('/api/status' + (cod ? '?e=' + encodeURIComponent(cod) : ''));
+        if (!e) return; // sem empresa: fica o texto padrão
         aplicarCor(e.cor_principal);
         document.title = 'Política de Privacidade · ' + e.nome_fantasia;
         document.getElementById('topo').replaceChildren(logoEl(e), el('b', { style: 'font-size:18px' }, e.nome_fantasia));

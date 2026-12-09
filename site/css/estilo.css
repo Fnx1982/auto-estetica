@@ -175,3 +175,10 @@ td { padding: 12px 6px; border-top: 1px solid #EEF0F3; vertical-align: middle; }
   .conteudo { padding: 0 !important; margin: 0 !important; }
   .card { box-shadow: none !important; border: 1px solid #ddd; break-inside: avoid; }
 }
+
+/* ---------- Várias empresas: faixa de suporte e painel do dono ---------- */
+.faixa-suporte { position: sticky; top: 0; z-index: 50; background: #7C2D12; color: #fff; font-size: 14px; padding: 10px 16px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.faixa-suporte button { margin-left: auto; background: #fff; color: #7C2D12; border: 0; border-radius: 8px; padding: 6px 12px; font: 600 13px Inter, sans-serif; cursor: pointer; }
+.empresa-card { display: flex; flex-direction: column; gap: 10px; }
+.empresa-card .numeros { display: flex; gap: 18px; flex-wrap: wrap; font-size: 13px; color: #5B6270; }
+.empresa-card .numeros b { color: var(--texto); font-size: 16px; display: block; }

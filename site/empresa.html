@@ -54,6 +54,20 @@
       </form>
 
       <section class="card">
+        <h2>Acesso da equipe</h2>
+        <p class="dica" style="font-size:14px;margin:-6px 0 12px">Para entrar, cada pessoa usa o código da empresa + o próprio usuário e senha. Mande o link abaixo para a equipe: ele já preenche o código.</p>
+        <div class="acoes"><span>Código: <b id="codigo-empresa">—</b></span>
+          <button class="botao sec peq" type="button" id="copiar-link">Copiar link de acesso</button></div>
+        <div id="msg-link" class="msg" style="margin-top:10px"></div>
+      </section>
+
+      <section class="card">
+        <h2>Acessos do suporte</h2>
+        <p class="dica" style="font-size:14px;margin:-6px 0 12px">Toda vez que o suporte do sistema entra na sua conta para ajudar, fica registrado aqui com o motivo.</p>
+        <div id="acessos"></div>
+      </section>
+
+      <section class="card">
         <h2>Privacidade (LGPD) e backup</h2>
         <p class="dica" style="font-size:14px;margin:-6px 0 14px">Os dados ficam salvos na nuvem (Cloudflare). Mesmo assim, baixe um backup de vez em quando e guarde fora do sistema.</p>
         <div class="acoes">
@@ -128,6 +142,17 @@
         const { empresa } = await montarLayout('empresa', { somenteAdmin: true });
         preencher(empresa);
         aplicarMascara(form.elements.whatsapp, formatarTelefone);
+        document.getElementById('codigo-empresa').textContent = empresa.codigo;
+        document.querySelector('a[href="politica.html"]').href = 'politica.html?e=' + encodeURIComponent(empresa.codigo);
+        const link = new URL('index.html?e=' + encodeURIComponent(empresa.codigo), location.href).href;
+        document.getElementById('copiar-link').addEventListener('click', async () => {
+          try { await navigator.clipboard.writeText(link); mostrarMsg(document.getElementById('msg-link'), 'Link copiado: ' + link, 'ok'); }
+          catch { avisar('Link de acesso da equipe', link); }
+        });
+        const acessos = await API.req('/api/suporte/acessos');
+        document.getElementById('acessos').replaceChildren(...(acessos.length ? acessos.map(a => el('div', { class: 'lista-item' },
+          el('div', {}, el('b', {}, a.nome), el('small', {}, a.motivo || '')), el('span', { class: 'dica' }, dataHora(a.criado_em))))
+          : [el('div', { class: 'vazio' }, 'Nenhum acesso do suporte até hoje.')]));
       } catch (e) { mostrarMsg(msgEmpresa, e.message); }
     })();
   </script>

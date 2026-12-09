@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Painel do sistema</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap">
+  <link rel="stylesheet" href="css/estilo.css">
+  <style>
+    .topo-sistema { background: #14161B; color: #fff; padding: 14px 24px; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+    .topo-sistema h1 { margin: 0; font-size: 18px; color: #fff; }
+    .topo-sistema .dica { color: #9AA1AE; }
+    .topo-sistema button { margin-left: auto; background: none; border: 1px solid #3A404C; color: #E5E7EB; border-radius: 8px; padding: 8px 14px; font: inherit; cursor: pointer; }
+    .pagina-sistema { max-width: 1180px; margin: 0 auto; padding: 24px 20px 48px; display: flex; flex-direction: column; gap: 20px; }
+    .lista-empresas { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 16px; }
+    .janela-form { display: flex; flex-direction: column; gap: 12px; padding: 0 24px; }
+  </style>
+</head>
+<body>
+  <div id="raiz">
+    <div class="tela-login"><div class="caixa-login"><div class="vazio">Carregando...</div></div></div>
+  </div>
+
+  <script src="js/config.js"></script>
+  <script src="js/api.js"></script>
+  <script>
+    const raiz = document.getElementById('raiz');
+    let empresas = [], eu = null;
+
+    // ---------- janela com formulário ----------
+    // campos: [{ nome, rotulo, tipo, valor, obrigatorio, dica, max }]
+    // enviar(valores) chama o servidor; se der erro, a janela continua aberta mostrando o erro.
+    function formularioAteDarCerto(titulo, campos, enviar, { botao = 'Salvar', perigo = false, texto } = {}) {
+      return new Promise((resolve) => {
+        const msg = el('div', { class: 'msg' });
+        const inputs = {};
+        const corpo = el('div', { class: 'janela-form' },
+          texto ? el('p', { style: 'margin:0;font-size:14px;color:#3A404C' }, texto) : null,
+          ...campos.map(c => {
+            const i = c.tipo === 'area' ? el('textarea', { rows: 3, maxlength: c.max || 500 }) : el('input', { type: c.tipo || 'text', maxlength: c.max || 120, autocomplete: 'off' });
+            i.value = c.valor ?? '';
+            inputs[c.nome] = i;
+            return el('label', {}, c.rotulo, i, c.dica ? el('span', { class: 'dica' }, c.dica) : null);
+          }), msg);
+        const ok = el('button', { type: 'button', class: 'botao' + (perigo ? ' perigo' : '') }, botao);
+        const voltar = el('button', { type: 'button', class: 'botao sec' }, 'Voltar');
+        const dlg = el('dialog', { class: 'janela', style: 'width:min(520px,calc(100vw - 32px))' },
+          el('div', { class: 'janela-corpo' }, el('h2', { style: 'margin:0' }, titulo)), corpo, el('div', { class: 'janela-acoes' }, voltar, ok));
+        const fechar = (v) => { dlg.close(); dlg.remove(); resolve(v); };
+        ok.addEventListener('click', async () => {
+          limparMsg(msg);
+          const v = Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, i.value.trim()]));
+          const falta = campos.find(c => c.obrigatorio && !v[c.nome]);
+          if (falta) { mostrarMsg(msg, `Preencha: ${falta.rotulo}.`); return; }
+          ok.disabled = true;
+          try { fechar(await enviar(v)); }
+          catch (e) { mostrarMsg(msg, e.message); ok.disabled = false; }
+        });
+        voltar.addEventListener('click', () => fechar(null));
+        dlg.addEventListener('cancel', (e) => { e.preventDefault(); fechar(null); });
+        document.body.append(dlg); dlg.showModal();
+        (Object.values(inputs)[0] || ok).focus();
+      });
+    }
+
+    function gerarSenha() {
+      const c = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      const a = crypto.getRandomValues(new Uint8Array(10));
+      return [...a].map(x => c[x % c.length]).join('');
+    }
+    const slug = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30);
+    const linkAcesso = (codigo) => new URL('index.html?e=' + encodeURIComponent(codigo), location.href).href;
+
+    // ---------- telas de entrada ----------
+    function telaCaixa(titulo, form) {
+      raiz.replaceChildren(el('div', { class: 'tela-login' }, el('div', { class: 'caixa-login' },
+        el('h1', {}, titulo), el('p', { class: 'dica', style: 'margin:-8px 0 16px' }, 'Painel do dono do sistema'), form, el('div', { style: 'margin-top:12px' }, creditoEl()))));
+    }
+
+    function telaSetup() {
+      const msg = el('div', { class: 'msg' });
+      const f = el('form', { class: 'card', style: 'display:flex;flex-direction:column;gap:14px' },
+        el('p', { class: 'dica', style: 'margin:0' }, 'Primeiro acesso: crie o seu login de dono do sistema. A chave de instalação é o secret CHAVE_INSTALACAO do Worker.'),
+        el('label', {}, 'Chave de instalação', el('input', { name: 'chave', type: 'password', required: true, autocomplete: 'off' })),
+        el('label', {}, 'Seu nome', el('input', { name: 'nome', required: true, maxlength: 80 })),
+        el('label', {}, 'Usuário', el('input', { name: 'usuario', required: true, autocapitalize: 'none', autocomplete: 'username' })),
+        el('label', {}, 'Senha', el('input', { name: 'senha', type: 'password', required: true, minlength: 8, autocomplete: 'new-password' }), el('span', { class: 'dica' }, 'Mínimo de 8 caracteres. Use uma senha forte: este login controla todas as empresas.')),
+        msg, el('button', { class: 'botao', type: 'submit' }, 'Criar e entrar'));
+      f.addEventListener('submit', async (ev) => {
+        ev.preventDefault(); limparMsg(msg);
+        const d = Object.fromEntries(new FormData(f));
+        try { await API.req('/api/super/setup', { metodo: 'POST', corpo: d }); await entrar(d.usuario, d.senha); }
+        catch (e) { mostrarMsg(msg, e.message); }
+      });
+      telaCaixa('Configuração inicial', f);
+    }
+
+    function telaLogin() {
+      const msg = el('div', { class: 'msg' });
+      const f = el('form', { class: 'card', style: 'display:flex;flex-direction:column;gap:14px' },
+        el('label', {}, 'Usuário', el('input', { name: 'usuario', required: true, autocapitalize: 'none', autocomplete: 'username' })),
+        el('label', {}, 'Senha', el('input', { name: 'senha', type: 'password', required: true, autocomplete: 'current-password' })),
+        msg, el('button', { class: 'botao', type: 'submit' }, 'Entrar'));
+      f.addEventListener('submit', async (ev) => {
+        ev.preventDefault(); limparMsg(msg);
+        const d = Object.fromEntries(new FormData(f));
+        try { await entrar(d.usuario, d.senha); } catch (e) { mostrarMsg(msg, e.message); }
+      });
+      telaCaixa('Entrar', f);
+      f.querySelector('input').focus();
+    }
+
+    async function entrar(usuario, senha) {
+      const r = await API.req('/api/super/login', { metodo: 'POST', corpo: { usuario, senha } });
+      API.salvarTokenSuper(r.token);
+      await painel();
+    }
+
+    // ---------- painel ----------
+    const numero = (rotulo, valor, cor) => el('div', { class: 'card' }, el('div', { class: 'dica', style: 'font-size:13px' }, rotulo),
+      el('div', { class: 'titulo', style: `font-size:28px;font-weight:700;margin-top:6px;color:${cor || 'inherit'}` }, valor));
+
+    async function painel() {
+      eu = await API.req('/api/super/me');
+      document.title = 'Painel do sistema';
+      const msg = el('div', { class: 'msg', id: 'msg' });
+      raiz.replaceChildren(
+        el('div', { class: 'topo-sistema' }, el('h1', {}, 'Painel do sistema'), el('span', { class: 'dica' }, 'Logado como ', el('b', { style: 'color:#fff' }, eu.nome)),
+          el('button', { type: 'button', onclick: async () => { try { await API.req('/api/super/logout', { metodo: 'POST' }); } catch { /* sai mesmo assim */ } API.salvarTokenSuper(null); location.reload(); } }, 'Sair')),
+        el('main', { class: 'pagina-sistema' },
+          msg,
+          el('div', { class: 'grade', style: 'grid-template-columns:repeat(auto-fit,minmax(200px,1fr))', id: 'numeros' }),
+          el('div', { class: 'acoes', style: 'justify-content:space-between' }, el('h2', { style: 'margin:0' }, 'Empresas'),
+            el('div', { class: 'acoes' }, el('input', { type: 'search', id: 'filtro', placeholder: 'Buscar empresa', style: 'width:220px', oninput: desenharEmpresas, 'aria-label': 'Buscar empresa' }),
+              el('button', { class: 'botao', type: 'button', onclick: novaEmpresa }, '+ Nova empresa'))),
+          el('div', { class: 'lista-empresas', id: 'empresas' }),
+          el('section', { class: 'card' }, el('h2', {}, 'Acessos de suporte'),
+            el('p', { class: 'dica', style: 'font-size:14px;margin:-6px 0 12px' }, 'Cada vez que alguém do sistema entra numa empresa. A empresa também vê esse registro.'), el('div', { id: 'acessos' })),
+          el('section', { class: 'card' }, el('div', { class: 'acoes', style: 'justify-content:space-between;margin-bottom:10px' }, el('h2', { style: 'margin:0' }, 'Quem acessa este painel'),
+            el('div', { class: 'acoes' }, el('button', { class: 'botao sec peq', type: 'button', onclick: trocarMinhaSenha }, 'Trocar minha senha'),
+              el('button', { class: 'botao sec peq', type: 'button', onclick: novoDono }, '+ Adicionar pessoa'))),
+            el('div', { id: 'donos' })),
+          creditoEl()));
+      await Promise.all([carregarEmpresas(), carregarAcessos(), carregarDonos()]);
+    }
+
+    const erroGeral = (e) => mostrarMsg(document.getElementById('msg'), e.message);
+
+    async function carregarEmpresas(lista) {
+      empresas = lista || await API.req('/api/super/empresas');
+      const ativas = empresas.filter(e => e.status === 'ativa').length;
+      document.getElementById('numeros').replaceChildren(
+        numero('Empresas ativas', String(ativas), '#15803D'),
+        numero('Bloqueadas', String(empresas.length - ativas), empresas.length - ativas ? '#B91C1C' : null),
+        numero('Entradas de veículo (30 dias)', String(empresas.reduce((a, e) => a + e.entradas_30d, 0))),
+        numero('Usuários ativos', String(empresas.reduce((a, e) => a + e.usuarios, 0))));
+      desenharEmpresas();
+    }
+
+    function desenharEmpresas() {
+      const q = (document.getElementById('filtro').value || '').toLowerCase();
+      const lista = empresas.filter(e => !q || [e.nome_fantasia, e.codigo, e.responsavel, e.contato].join(' ').toLowerCase().includes(q));
+      document.getElementById('empresas').replaceChildren(...(lista.length ? lista.map(cardEmpresa) : [el('div', { class: 'card vazio' }, empresas.length ? 'Nenhuma empresa encontrada.' : 'Nenhuma empresa ainda. Clique em "+ Nova empresa".')]));
+    }
+
+    function cardEmpresa(e) {
+      const bloq = e.status === 'bloqueada';
+      return el('section', { class: 'card empresa-card', style: bloq ? 'border-color:#FCA5A5' : '' },
+        el('div', { class: 'acoes', style: 'justify-content:space-between;flex-wrap:nowrap' },
+          el('div', { style: 'min-width:0' }, el('h3', { style: 'margin:0;font-size:17px' }, e.nome_fantasia),
+            el('div', { class: 'dica' }, 'código ', el('b', {}, e.codigo))),
+          el('span', { class: 'st ' + (bloq ? 'cancelado' : 'pronto') }, bloq ? 'Bloqueada' : 'Ativa')),
+        bloq && e.motivo_bloqueio ? el('div', { class: 'dica', style: 'color:#B91C1C' }, 'Motivo: ' + e.motivo_bloqueio) : null,
+        (e.responsavel || e.contato) ? el('div', { style: 'font-size:14px' }, [e.responsavel, e.contato].filter(Boolean).join(' · ')) : null,
+        e.obs_interna ? el('div', { class: 'dica', style: 'font-style:italic' }, e.obs_interna) : null,
+        el('div', { class: 'numeros' },
+          el('span', {}, el('b', {}, String(e.usuarios)), 'usuários'), el('span', {}, el('b', {}, String(e.clientes)), 'clientes'),
+          el('span', {}, el('b', {}, String(e.entradas_30d)), 'entradas/30d'),
+          el('span', {}, el('b', {}, e.ultima_entrada ? dataBR(e.ultima_entrada) : '—'), 'última entrada')),
+        el('div', { class: 'dica' }, 'Desde ' + dataBR(e.criado_em)),
+        el('div', { class: 'acoes', style: 'gap:6px' },
+          el('button', { class: 'botao sec peq', type: 'button', onclick: () => copiar(linkAcesso(e.codigo)) }, 'Copiar link'),
+          el('button', { class: 'botao sec peq', type: 'button', onclick: () => editarEmpresa(e) }, 'Editar'),
+          el('button', { class: 'botao sec peq', type: 'button', onclick: () => usuariosEmpresa(e) }, 'Senhas'),
+          el('button', { class: 'botao sec peq', type: 'button', onclick: () => suporte(e) }, 'Entrar como suporte'),
+          el('button', { class: 'botao peq' + (bloq ? '' : ' perigo'), type: 'button', onclick: () => alternarBloqueio(e) }, bloq ? 'Liberar' : 'Bloquear')));
+    }
+
+    async function copiar(t) {
+      try { await navigator.clipboard.writeText(t); mostrarMsg(document.getElementById('msg'), 'Copiado: ' + t, 'ok'); }
+      catch { avisar('Copie o link', t); }
+    }
+
+    async function novaEmpresa() {
+      const senha = gerarSenha();
+      const r = await formularioAteDarCerto('Nova empresa', [
+        { nome: 'nome_fantasia', rotulo: 'Nome da empresa', obrigatorio: true, max: 80 },
+        { nome: 'codigo', rotulo: 'Código de acesso', obrigatorio: true, max: 30, dica: 'Só letras minúsculas, números e hífen. Ex.: lavajato-ze. Se deixar igual ao nome, eu ajusto.' },
+        { nome: 'responsavel', rotulo: 'Responsável (dono da empresa)', max: 80 },
+        { nome: 'contato', rotulo: 'Contato (WhatsApp ou e-mail)', max: 120 },
+        { nome: 'obs_interna', rotulo: 'Anotação interna (só você vê)', tipo: 'area', dica: 'Ex.: plano, valor da mensalidade, dia de vencimento.' },
+        { nome: 'admin_nome', rotulo: 'Nome do administrador da empresa', obrigatorio: true, max: 80 },
+        { nome: 'admin_usuario', rotulo: 'Usuário do administrador', obrigatorio: true, max: 30, valor: 'admin' },
+        { nome: 'admin_senha', rotulo: 'Senha inicial', obrigatorio: true, valor: senha, dica: 'Gerada automaticamente. Peça para ele trocar depois em Colaboradores.' }
+      ], async (v) => {
+        v.codigo = slug(v.codigo || v.nome_fantasia);
+        const lista = await API.req('/api/super/empresas', { metodo: 'POST', corpo: v });
+        return { lista, v };
+      }, { botao: 'Cadastrar empresa' });
+      if (!r) return;
+      await carregarEmpresas(r.lista);
+      mostrarAcesso(r.v.nome_fantasia, r.v.codigo, r.v.admin_usuario, r.v.admin_senha, r.v.contato);
+    }
+
+    function mostrarAcesso(nome, codigo, usuario, senha, contato) {
+      const texto = `Olá! O acesso da ${nome} ao sistema está pronto.\n\nLink: ${linkAcesso(codigo)}\nCódigo da empresa: ${codigo}\nUsuário: ${usuario}\nSenha: ${senha}\n\nNo primeiro acesso, troque a senha em Colaboradores.`;
+      const fone = String(contato || '').replace(/\D/g, '');
+      avisar('Acesso criado: envie para a empresa', el('div', { style: 'display:flex;flex-direction:column;gap:10px' },
+        el('pre', { style: 'white-space:pre-wrap;background:#F6F7F9;border-radius:10px;padding:12px;margin:0;font:14px/1.5 Inter,sans-serif' }, texto),
+        el('div', { class: 'acoes' },
+          el('button', { class: 'botao sec peq', type: 'button', onclick: () => copiar(texto) }, 'Copiar mensagem'),
+          fone.length >= 10 ? el('a', { class: 'botao whats peq', href: linkWhats(contato, texto), target: '_blank', rel: 'noopener' }, 'Enviar pelo WhatsApp') : null),
+        el('p', { class: 'dica', style: 'margin:0' }, 'A senha não fica visível depois. Se perder, use "Senhas" para criar outra.')));
+    }
+
+    async function editarEmpresa(e) {
+      const lista = await formularioAteDarCerto('Editar ' + e.nome_fantasia, [
+        { nome: 'nome_fantasia', rotulo: 'Nome da empresa', obrigatorio: true, valor: e.nome_fantasia, max: 80 },
+        { nome: 'codigo', rotulo: 'Código de acesso', obrigatorio: true, valor: e.codigo, max: 30, dica: 'Se mudar, a equipe da empresa passa a entrar com o código novo.' },
+        { nome: 'responsavel', rotulo: 'Responsável', valor: e.responsavel || '', max: 80 },
+        { nome: 'contato', rotulo: 'Contato', valor: e.contato || '', max: 120 },
+        { nome: 'obs_interna', rotulo: 'Anotação interna (só você vê)', tipo: 'area', valor: e.obs_interna || '' }
+      ], (v) => API.req('/api/super/empresas/' + e.id, { metodo: 'PUT', corpo: { ...v, codigo: slug(v.codigo) } }));
+      if (lista) carregarEmpresas(lista);
+    }
+
+    async function alternarBloqueio(e) {
+      if (e.status === 'bloqueada') {
+        if (!(await confirmar(`Liberar o acesso de ${e.nome_fantasia}?`, { titulo: 'Liberar empresa', botao: 'Sim, liberar' }))) return;
+        try { carregarEmpresas(await API.req(`/api/super/empresas/${e.id}/status`, { metodo: 'POST', corpo: { status: 'ativa' } })); } catch (er) { erroGeral(er); }
+        return;
+      }
+      const lista = await formularioAteDarCerto('Bloquear ' + e.nome_fantasia, [
+        { nome: 'motivo', rotulo: 'Motivo (aparece para a empresa ao tentar entrar)', valor: 'mensalidade em atraso', max: 200 }
+      ], (v) => API.req(`/api/super/empresas/${e.id}/status`, { metodo: 'POST', corpo: { status: 'bloqueada', motivo: v.motivo } }),
+      { botao: 'Bloquear agora', perigo: true, texto: 'Todos da empresa saem do sistema na hora. Os dados continuam guardados e os links já enviados aos clientes (orçamento e entrega) continuam funcionando.' });
+      if (lista) carregarEmpresas(lista);
+    }
+
+    async function usuariosEmpresa(e) {
+      let us;
+      try { us = await API.req(`/api/super/empresas/${e.id}/usuarios`); } catch (er) { erroGeral(er); return; }
+      const lista = el('div', {}, ...us.map(u => el('div', { class: 'lista-item' },
+        el('div', {}, el('b', {}, u.nome), el('small', {}, `${u.login} · ${u.papel === 'admin' ? 'administrador' : 'colaborador'}${u.ativo ? '' : ' · desativado'}`)),
+        el('button', { class: 'botao sec peq', type: 'button', onclick: async () => {
+          const senha = gerarSenha();
+          if (!(await confirmar(`Criar uma senha nova para ${u.nome} (${u.login})? A senha atual deixa de funcionar e ele sai do sistema.`, { titulo: 'Redefinir senha', botao: 'Sim, redefinir' }))) return;
+          try {
+            await API.req(`/api/super/empresas/${e.id}/senha`, { metodo: 'POST', corpo: { usuario_id: u.id, senha } });
+            mostrarAcesso(e.nome_fantasia, e.codigo, u.login, senha, e.contato);
+          } catch (er) { erroGeral(er); }
+        } }, 'Nova senha'))));
+      avisar('Usuários de ' + e.nome_fantasia, el('div', {}, el('p', { class: 'dica', style: 'margin:0 0 8px' }, 'Para o administrador que esqueceu a senha. Colaboradores, o próprio administrador da empresa redefine em Colaboradores.'),
+        us.length ? lista : el('div', { class: 'vazio' }, 'Nenhum usuário.')));
+    }
+
+    async function suporte(e) {
+      const r = await formularioAteDarCerto('Entrar como suporte em ' + e.nome_fantasia, [
+        { nome: 'motivo', rotulo: 'Motivo do acesso', obrigatorio: true, max: 200, dica: 'Fica registrado e a empresa vê (LGPD). Ex.: "dono pediu ajuda para lançar pagamento".' }
+      ], (v) => API.req(`/api/super/empresas/${e.id}/suporte`, { metodo: 'POST', corpo: v }),
+      { botao: 'Entrar', texto: `Você vai entrar como administrador da empresa por 2 horas, numa aba nova. Se você estiver logado em alguma empresa neste navegador, essa sessão é trocada pela de suporte.` });
+      if (!r) return;
+      API.salvarToken(r.token); API.salvarCodigo(r.codigo);
+      window.open('painel.html', '_blank');
+      carregarAcessos();
+    }
+
+    async function carregarAcessos() {
+      const a = await API.req('/api/super/acessos');
+      document.getElementById('acessos').replaceChildren(...(a.length ? a.slice(0, 30).map(x => el('div', { class: 'lista-item' },
+        el('div', {}, el('b', {}, x.empresa), el('small', {}, `${x.quem} · ${x.motivo || ''}`)), el('span', { class: 'dica' }, dataHora(x.criado_em))))
+        : [el('div', { class: 'vazio' }, 'Nenhum acesso de suporte ainda.')]));
+    }
+
+    async function carregarDonos(lista) {
+      const d = lista || await API.req('/api/super/admins');
+      document.getElementById('donos').replaceChildren(...d.map(x => el('div', { class: 'lista-item' },
+        el('div', {}, el('b', {}, x.nome + (x.id === eu.id ? ' (você)' : '')), el('small', {}, x.usuario + (x.ativo ? '' : ' · sem acesso'))),
+        x.id === eu.id ? null : el('button', { class: 'botao sec peq', type: 'button', onclick: async () => {
+          if (x.ativo && !(await confirmar(`Tirar o acesso de ${x.nome} ao painel do sistema?`, { titulo: 'Tirar acesso', botao: 'Sim, tirar', perigo: true }))) return;
+          try { carregarDonos(await API.req('/api/super/admins/' + x.id, { metodo: 'PUT', corpo: { ativo: !x.ativo } })); } catch (er) { erroGeral(er); }
+        } }, x.ativo ? 'Tirar acesso' : 'Devolver acesso'))));
+    }
+
+    async function novoDono() {
+      const lista = await formularioAteDarCerto('Adicionar pessoa ao painel do sistema', [
+        { nome: 'nome', rotulo: 'Nome', obrigatorio: true, max: 80 },
+        { nome: 'usuario', rotulo: 'Usuário', obrigatorio: true, max: 30 },
+        { nome: 'senha', rotulo: 'Senha inicial', obrigatorio: true, valor: gerarSenha() }
+      ], (v) => API.req('/api/super/admins', { metodo: 'POST', corpo: v }), { botao: 'Adicionar',
+        texto: 'Essa pessoa vai poder criar e bloquear empresas, redefinir senhas e entrar como suporte. Só adicione quem você confia.' });
+      if (lista) carregarDonos(lista);
+    }
+
+    async function trocarMinhaSenha() {
+      const lista = await formularioAteDarCerto('Trocar minha senha', [
+        { nome: 'senha', rotulo: 'Senha nova', obrigatorio: true, tipo: 'password', dica: 'Mínimo de 8 caracteres.' }
+      ], (v) => API.req('/api/super/admins/' + eu.id, { metodo: 'PUT', corpo: v }));
+      if (lista) mostrarMsg(document.getElementById('msg'), 'Senha trocada.', 'ok');
+    }
+
+    (async () => {
+      try {
+        const s = await API.req('/api/super/status');
+        if (!s.configurado) return telaSetup();
+        if (!API.tokenSuper()) return telaLogin();
+        await painel();
+      } catch (e) {
+        raiz.replaceChildren(el('div', { class: 'tela-login' }, el('div', { class: 'caixa-login' }, el('div', { class: 'msg erro' }, e.message))));
+      }
+    })();
+  </script>
+</body>
+</html>
