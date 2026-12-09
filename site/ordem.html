@@ -172,13 +172,13 @@
     }
 
     async function excluirOrdem() {
-      if (!confirm('Excluir esta entrada, as avarias e as fotos? Não dá para desfazer.')) return;
+      if (!(await confirmar('Excluir esta entrada, as avarias e as fotos? Não dá para desfazer.'))) return;
       try { await API.req('/api/ordens/' + id, { metodo: 'DELETE' }); location.href = 'patio.html'; }
       catch (e) { mostrarMsg(document.getElementById('msg'), e.message); }
     }
 
     async function mudarStatus(s) {
-      if (s === 'cancelado' && !confirm('Cancelar esta entrada?')) return;
+      if (s === 'cancelado' && !(await confirmar('Cancelar esta entrada?'))) return;
       try { ordem = await API.req('/api/ordens/' + id, { metodo: 'PUT', corpo: { status: s } }); desenhar(); }
       catch (e) { mostrarMsg(document.getElementById('msg'), e.message); }
     }
@@ -206,13 +206,13 @@
     }
 
     async function apagarFoto(fotoId) {
-      if (!confirm('Apagar esta foto?')) return;
+      if (!(await confirmar('Apagar esta foto?'))) return;
       try { await API.req('/api/fotos/' + fotoId, { metodo: 'DELETE' }); await recarregar(); }
       catch (e) { mostrarMsg(document.getElementById('msg'), e.message); }
     }
 
     async function apagarAvaria(a) {
-      if (!confirm(`Remover a avaria "${a.peca}" e as fotos dela?`)) return;
+      if (!(await confirmar(`Remover a avaria "${a.peca}" e as fotos dela?`))) return;
       try { ordem = await API.req('/api/avarias/' + a.id, { metodo: 'DELETE' }); desenhar(); }
       catch (e) { mostrarMsg(document.getElementById('msg'), e.message); }
     }

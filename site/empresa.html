@@ -99,7 +99,7 @@
     });
 
     document.getElementById('remover-logo').addEventListener('click', async () => {
-      if (!confirm('Remover a logo?')) return;
+      if (!(await confirmar('Remover a logo?'))) return;
       try { preencher(await API.req('/api/empresa/logo', { metodo: 'DELETE' })); }
       catch (e) { mostrarMsg(msgLogo, e.message); }
     });

@@ -71,7 +71,7 @@
 
     async function mover(o, status) {
       if (status === o.status) return;
-      if (status === 'cancelado' && !confirm('Cancelar esta entrada?')) { carregar(); return; }
+      if (status === 'cancelado' && !(await confirmar('Cancelar esta entrada?'))) { carregar(); return; }
       try {
         await API.req('/api/ordens/' + o.id, { metodo: 'PUT', corpo: { status } });
         // entregou sem receber: abre a tela para lançar o pagamento

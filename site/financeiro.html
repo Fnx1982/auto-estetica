@@ -146,13 +146,13 @@
     }
 
     async function pagar(u, tipo, valor) {
-      if (!confirm(`Lançar ${tipo === 'salario' ? 'salário' : 'comissão'} de ${moeda(valor)} para ${u.nome} como saída?`)) return;
+      if (!(await confirmar(`Lançar ${tipo === 'salario' ? 'salário' : 'comissão'} de ${moeda(valor)} para ${u.nome} como saída?`))) return;
       try { dados = await API.req('/api/financeiro/pagar', { metodo: 'POST', corpo: { colaborador_id: u.id, tipo, mes: inputMes.value } }); desenhar(); }
       catch (e) { mostrarMsg(msg, e.message); }
     }
 
     async function excluir(l) {
-      if (!confirm(`Excluir o lançamento "${l.descricao}" de ${moeda(l.valor)}?`)) return;
+      if (!(await confirmar(`Excluir o lançamento "${l.descricao}" de ${moeda(l.valor)}?`))) return;
       try { await API.req('/api/lancamentos/' + l.id, { metodo: 'DELETE' }); carregar(); }
       catch (e) { mostrarMsg(msg, e.message); }
     }

@@ -62,7 +62,7 @@
         el('div', { class: 'msg', style: 'margin-top:14px' }),
         el('div', { class: 'acoes', style: 'margin-top:16px' }, el('button', { class: 'botao', type: 'submit' }, c.id ? 'Salvar alterações' : 'Cadastrar cliente'),
           c.id && admin ? el('button', { class: 'botao sec', type: 'button', onclick: async () => {
-            if (!confirm(`Excluir o cliente ${c.nome} e os veículos dele?`)) return;
+            if (!(await confirmar(`Excluir o cliente ${c.nome} e os veículos dele?`))) return;
             try { await API.req('/api/clientes/' + c.id, { metodo: 'DELETE' }); painel.replaceChildren(el('section', { class: 'card vazio' }, 'Cliente excluído.')); buscar(); }
             catch (e) { mostrarMsg(f.querySelector('.msg'), e.message); }
           } }, 'Excluir cliente') : null));
@@ -98,7 +98,7 @@
               el('a', { class: 'botao sec peq', href: 'orcamentos.html?cliente=' + clienteId + '&veiculo=' + v.id, style: 'text-decoration:none' }, 'Orçamento'),
               el('button', { class: 'botao sec peq', type: 'button', onclick: () => (corpo.style.display = corpo.style.display ? '' : 'none') }, 'Editar'),
               admin ? el('button', { class: 'botao sec peq', type: 'button', onclick: async () => {
-                if (!confirm('Excluir este veículo?')) return;
+                if (!(await confirmar('Excluir este veículo?'))) return;
                 try { desenharCliente(await API.req('/api/veiculos/' + v.id, { metodo: 'DELETE' })); buscar(); } catch (e) { mostrarMsg(msg, e.message); corpo.style.display = ''; }
               } }, 'Excluir') : null))
         : el('button', { class: 'botao sec', type: 'button', onclick: () => (corpo.style.display = corpo.style.display ? '' : 'none') }, '+ Adicionar veículo');

@@ -48,7 +48,7 @@
         el('button', { class: 'botao sec', type: 'button', onclick: () => responder(false) }, 'Recusar'));
 
       async function responder(aprovar) {
-        if (!aprovar && !confirm('Recusar este orçamento?')) return;
+        if (!aprovar && !(await confirmar('Recusar este orçamento?'))) return;
         try { desenhar(await API.req(`/api/publico/orcamentos/${token}/resposta`, { metodo: 'POST', corpo: { aprovar } })); }
         catch (e) { mostrarMsg(msg, e.message); }
       }

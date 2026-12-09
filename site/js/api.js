@@ -166,3 +166,53 @@ function logoEl(empresa) {
   else box.textContent = iniciais(empresa.nome_fantasia);
   return box;
 }
+
+// ---------- Janela de confirmação (no lugar do confirm() do navegador) ----------
+// if (!(await confirmar('Excluir este veículo?'))) return;
+function confirmar(mensagem, { titulo, botao, perigo } = {}) {
+  const verbo = (String(mensagem).match(/^(Excluir|Remover|Apagar|Desativar|Recusar|Cancelar|Lançar)/) || [])[1];
+  const PADRAO = {
+    Excluir: ['Confirmar exclusão', 'Sim, excluir', true], Remover: ['Confirmar remoção', 'Sim, remover', true],
+    Apagar: ['Confirmar remoção', 'Sim, apagar', true], Desativar: ['Desativar acesso', 'Sim, desativar', true],
+    Recusar: ['Recusar orçamento', 'Sim, recusar', true], Cancelar: ['Cancelar entrada', 'Sim, cancelar', true],
+    Lançar: ['Confirmar lançamento', 'Sim, lançar', false]
+  };
+  const [t, b, p] = PADRAO[verbo] || ['Confirmar', 'Confirmar', false];
+  titulo = titulo || t; botao = botao || b; perigo = perigo ?? p;
+
+  return new Promise((resolve) => {
+    const ok = el('button', { type: 'button', class: 'botao' + (perigo ? ' perigo' : '') }, botao);
+    const voltar = el('button', { type: 'button', class: 'botao sec' }, 'Voltar');
+    const icone = el('div', { class: 'janela-icone' + (perigo ? ' perigo' : ''), 'aria-hidden': 'true' }, perigo ? '!' : '?');
+    const dlg = el('dialog', { class: 'janela', 'aria-labelledby': 'janela-titulo' },
+      el('div', { class: 'janela-corpo' }, icone,
+        el('div', {}, el('h2', { id: 'janela-titulo' }, titulo), el('p', {}, mensagem))),
+      el('div', { class: 'janela-acoes' }, voltar, ok));
+    let feito = false;
+    const fechar = (v) => { if (feito) return; feito = true; dlg.close(); dlg.remove(); resolve(v); };
+    ok.addEventListener('click', () => fechar(true));
+    voltar.addEventListener('click', () => fechar(false));
+    dlg.addEventListener('cancel', (e) => { e.preventDefault(); fechar(false); });
+    dlg.addEventListener('click', (e) => { if (e.target === dlg) fechar(false); }); // clique fora
+    document.body.append(dlg);
+    dlg.showModal();
+    (perigo ? voltar : ok).focus();
+  });
+}
+
+// Janela simples só com informação (ex.: link para copiar)
+function avisar(titulo, conteudo) {
+  return new Promise((resolve) => {
+    const fechar = el('button', { type: 'button', class: 'botao' }, 'Fechar');
+    const dlg = el('dialog', { class: 'janela', 'aria-labelledby': 'janela-titulo' },
+      el('div', { class: 'janela-corpo' }, el('div', {}, el('h2', { id: 'janela-titulo' }, titulo), conteudo instanceof Node ? conteudo : el('p', {}, conteudo))),
+      el('div', { class: 'janela-acoes' }, fechar));
+    const sair = () => { dlg.close(); dlg.remove(); resolve(); };
+    fechar.addEventListener('click', sair);
+    dlg.addEventListener('cancel', (e) => { e.preventDefault(); sair(); });
+    dlg.addEventListener('click', (e) => { if (e.target === dlg) sair(); });
+    document.body.append(dlg);
+    dlg.showModal();
+    fechar.focus();
+  });
+}

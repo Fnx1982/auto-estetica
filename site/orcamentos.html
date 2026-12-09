@@ -235,12 +235,12 @@
         } else acoes.push(el('span', { class: 'dica' }, 'Cliente sem telefone cadastrado — copie o link abaixo.'));
       }
       acoes.push(el('button', { class: 'botao sec', type: 'button', onclick: async () => {
-        try { await navigator.clipboard.writeText(link); mostrarMsg(msg, 'Link copiado.', 'ok'); } catch { prompt('Copie o link:', link); }
+        try { await navigator.clipboard.writeText(link); mostrarMsg(msg, 'Link copiado.', 'ok'); } catch { avisar('Copie o link do cliente', el('input', { value: link, readonly: true, style: 'margin-top:8px', onfocus: (e) => e.target.select() })); }
       } }, 'Copiar link do cliente'));
       acoes.push(el('a', { class: 'botao sec', href: link, target: '_blank', rel: 'noopener', style: 'text-decoration:none' }, 'Ver como o cliente vê'));
       if (o.status !== 'aprovado' && o.status !== 'recusado') acoes.push(el('a', { class: 'botao sec', href: 'orcamentos.html?editar=' + o.id, style: 'text-decoration:none' }, 'Editar orçamento'));
       if (o.status !== 'aprovado') acoes.push(el('button', { class: 'botao sec', type: 'button', onclick: async () => {
-        if (!confirm('Excluir este orçamento?')) return;
+        if (!(await confirmar('Excluir este orçamento?'))) return;
         try { await API.req('/api/orcamentos/' + o.id, { metodo: 'DELETE' }); location.href = 'orcamentos.html'; } catch (e) { mostrarMsg(msg, e.message); }
       } }, 'Excluir'));
 

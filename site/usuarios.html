@@ -115,14 +115,14 @@
     }
 
     async function excluir(u) {
-      if (!confirm(`Excluir ${u.nome}? Ele(a) perde o acesso e sai da lista. O histórico (entradas, pagamentos e comissões) continua no financeiro.`)) return;
+      if (!(await confirmar(`Excluir ${u.nome}? Ele(a) perde o acesso e sai da lista. O histórico (entradas, pagamentos e comissões) continua no financeiro.`))) return;
       limparMsg(msgLista);
       try { desenhar(await API.req('/api/usuarios/' + u.id, { metodo: 'DELETE' })); }
       catch (e) { mostrarMsg(msgLista, e.message); }
     }
 
     async function alternarAtivo(u) {
-      if (u.ativo && !confirm(`Desativar ${u.nome}? Ele(a) perde o acesso na hora.`)) return;
+      if (u.ativo && !(await confirmar(`Desativar ${u.nome}? Ele(a) perde o acesso na hora.`))) return;
       limparMsg(msgLista);
       try { desenhar(await API.req('/api/usuarios/' + u.id, { metodo: 'PUT', corpo: { ativo: !u.ativo } })); }
       catch (e) { mostrarMsg(msgLista, e.message); }

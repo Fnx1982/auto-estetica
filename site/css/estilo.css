@@ -126,3 +126,20 @@ td { padding: 12px 6px; border-top: 1px solid #EEF0F3; vertical-align: middle; }
 @media (max-width: 860px) {
   .kanban, .grade3 { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* ---------- Janela de confirmação ---------- */
+.janela { border: 0; padding: 0; border-radius: 16px; width: min(440px, calc(100vw - 32px)); box-shadow: 0 24px 60px rgba(15, 23, 42, .28); color: var(--texto); font-family: Inter, system-ui, sans-serif; }
+.janela::backdrop { background: rgba(15, 23, 42, .55); backdrop-filter: blur(2px); }
+.janela[open] { animation: janela-entra .16s ease-out; }
+@keyframes janela-entra { from { opacity: 0; transform: translateY(8px) scale(.98); } to { opacity: 1; transform: none; } }
+.janela-corpo { display: flex; gap: 16px; padding: 24px 24px 8px; }
+.janela-corpo h2 { margin: 0 0 6px; font-size: 18px; }
+.janela-corpo p { margin: 0; font-size: 14px; line-height: 1.55; color: #3A404C; word-break: break-word; }
+.janela-icone { width: 44px; height: 44px; border-radius: 50%; flex: none; display: flex; align-items: center; justify-content: center; font: 700 22px 'Space Grotesk', sans-serif; background: #E0F2FE; color: #075985; }
+.janela-icone.perigo { background: #FEE2E2; color: #B91C1C; }
+.janela-acoes { display: flex; justify-content: flex-end; gap: 10px; padding: 16px 24px 24px; flex-wrap: wrap; }
+.botao.perigo { background: #DC2626; color: #fff; }
+.botao.perigo:hover { background: #B91C1C; }
+.botao:focus-visible { outline: 3px solid var(--cor); outline-offset: 2px; }
+.botao.perigo:focus-visible { outline-color: #FCA5A5; }
+@media (max-width: 480px) { .janela-acoes .botao { flex: 1; } }
