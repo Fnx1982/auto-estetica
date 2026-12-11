@@ -40,7 +40,7 @@ const API = {
       location.href = 'index.html';
       throw new Error(dados.erro || 'Sessão expirada.');
     }
-    if (!r.ok) { const e = new Error(dados.erro || 'Erro ' + r.status); e.status = r.status; e.codigo = dados.codigo; throw e; }
+    if (!r.ok) { const e = new Error(dados.erro || 'Erro ' + r.status); e.status = r.status; e.codigo = dados.codigo; e.historico = dados.historico; throw e; }
     return dados;
   },
 

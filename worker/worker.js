@@ -32,7 +32,7 @@ export default {
       res = await rotear(req, env);
     } catch (e) {
       if (e && e.status) {
-        res = json({ erro: e.message, codigo: e.codigo || undefined }, e.status);
+        res = json({ erro: e.message, codigo: e.codigo || undefined, historico: e.historico || undefined }, e.status);
       } else if (String(e && e.message).includes('no such table') || String(e && e.message).includes('no such column')) {
         console.error(e);
         res = json({ erro: 'Banco de dados desatualizado: rode os arquivos da pasta banco no Console do D1.' }, 500);
@@ -720,7 +720,7 @@ async function rotasGestao(req, env, eu, p, m) {
   if (p === '/api/clientes' && m === 'GET') return listarClientes(env, new URL(req.url).searchParams.get('q') || '');
   if (p === '/api/clientes' && m === 'POST') return salvarCliente(req, env, null);
   if ((x = p.match(/^\/api\/clientes\/(\d+)$/))) {
-    if (m === 'DELETE') { exigirAdmin(eu); return excluirCliente(env, Number(x[1])); }
+    if (m === 'DELETE') { exigirAdmin(eu); return excluirCliente(env, Number(x[1]), new URL(req.url).searchParams.get('modo')); }
     if (m === 'GET') return detalheCliente(env, Number(x[1]));
     if (m === 'PUT') return salvarCliente(req, env, Number(x[1]));
   }
@@ -924,11 +924,11 @@ async function listarClientes(env, q) {
     const fone = q.replace(/\D/g, '');
     r = await env.DB.prepare(
       `SELECT DISTINCT c.id, c.nome, c.telefone FROM clientes c LEFT JOIN veiculos v ON v.cliente_id = c.id AND v.empresa_id = c.empresa_id
-       WHERE c.empresa_id = ? AND (c.nome LIKE ? OR v.placa LIKE ? OR (? <> '' AND REPLACE(REPLACE(REPLACE(REPLACE(c.telefone,'(',''),')',''),'-',''),' ','') LIKE ?))
+       WHERE c.empresa_id = ? AND c.excluido = 0 AND (c.nome LIKE ? OR v.placa LIKE ? OR (? <> '' AND REPLACE(REPLACE(REPLACE(REPLACE(c.telefone,'(',''),')',''),'-',''),' ','') LIKE ?))
        ORDER BY c.nome LIMIT 50`
     ).bind(env.E, like, placa, fone, `%${fone}%`).all();
   } else {
-    r = await env.DB.prepare('SELECT id, nome, telefone FROM clientes WHERE empresa_id = ? ORDER BY id DESC LIMIT 50').bind(env.E).all();
+    r = await env.DB.prepare('SELECT id, nome, telefone FROM clientes WHERE empresa_id = ? AND excluido = 0 ORDER BY id DESC LIMIT 50').bind(env.E).all();
   }
   const ids = r.results.map(c => c.id);
   const veic = ids.length
@@ -1446,19 +1446,68 @@ async function painel(env, eu) {
 }
 
 // ---------------- Exclusões (só sem histórico) ----------------
-async function excluirCliente(env, id) {
-  const [o, q] = await env.DB.batch([
-    env.DB.prepare('SELECT COUNT(*) AS n FROM ordens WHERE cliente_id = ? AND empresa_id = ?').bind(id, env.E),
-    env.DB.prepare('SELECT COUNT(*) AS n FROM orcamentos WHERE cliente_id = ? AND empresa_id = ?').bind(id, env.E)
+// Excluir cliente:
+//  - sem histórico: apaga direto;
+//  - com histórico, modo "manter": apaga os dados pessoais e as fotos, esconde da lista e mantém os valores no financeiro (comissões não mudam);
+//  - com histórico, modo "tudo": apaga entradas, orçamentos, pagamentos, comprovantes e fotos (para dados de teste).
+async function excluirCliente(env, id, modo) {
+  const E = env.E;
+  const c = await env.DB.prepare('SELECT id, nome FROM clientes WHERE id = ? AND empresa_id = ?').bind(id, E).first();
+  if (!c) throw erro(404, 'Cliente não encontrado.');
+  const [o, q, l] = await env.DB.batch([
+    env.DB.prepare('SELECT COUNT(*) AS n FROM ordens WHERE cliente_id = ? AND empresa_id = ?').bind(id, E),
+    env.DB.prepare('SELECT COUNT(*) AS n FROM orcamentos WHERE cliente_id = ? AND empresa_id = ?').bind(id, E),
+    env.DB.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(valor), 0) AS total FROM lancamentos WHERE empresa_id = ?
+      AND (ordem_id IN (SELECT id FROM ordens WHERE cliente_id = ? AND empresa_id = ?) OR orcamento_id IN (SELECT id FROM orcamentos WHERE cliente_id = ? AND empresa_id = ?))`).bind(E, id, E, id, E)
   ]);
-  if (o.results[0].n || q.results[0].n) throw erro(409, 'Este cliente tem entradas ou orçamentos registrados e não pode ser excluído. Você pode editar os dados dele.');
-  const r = await env.DB.batch([
-    env.DB.prepare('DELETE FROM agendamentos WHERE cliente_id = ? AND empresa_id = ?').bind(id, env.E),
-    env.DB.prepare('DELETE FROM veiculos WHERE cliente_id = ? AND empresa_id = ?').bind(id, env.E),
-    env.DB.prepare('DELETE FROM clientes WHERE id = ? AND empresa_id = ?').bind(id, env.E)
+  const historico = { entradas: o.results[0].n, orcamentos: q.results[0].n, pagamentos: l.results[0].n, valor: r2(l.results[0].total) };
+  const temHistorico = historico.entradas || historico.orcamentos;
+
+  if (!temHistorico) {
+    const r = await env.DB.batch([
+      env.DB.prepare('DELETE FROM agendamentos WHERE cliente_id = ? AND empresa_id = ?').bind(id, E),
+      env.DB.prepare('DELETE FROM veiculos WHERE cliente_id = ? AND empresa_id = ?').bind(id, E),
+      env.DB.prepare('DELETE FROM clientes WHERE id = ? AND empresa_id = ?').bind(id, E)
+    ]);
+    if (!r[2].meta.changes) throw erro(404, 'Cliente não encontrado.');
+    return json({ ok: true, modo: 'apagado' });
+  }
+  if (modo === 'manter') {
+    await anonimizarCliente(env, id);
+    await env.DB.prepare('UPDATE clientes SET excluido = 1 WHERE id = ? AND empresa_id = ?').bind(id, E).run();
+    return json({ ok: true, modo: 'manter' });
+  }
+  if (modo !== 'tudo') {
+    const e = erro(409, 'Este cliente tem histórico. Escolha como excluir.');
+    e.codigo = 'cliente_com_historico';
+    e.historico = historico;
+    throw e;
+  }
+
+  // Apagar tudo: primeiro os arquivos, depois o banco (das tabelas "filhas" para as "mães")
+  const ORD = 'SELECT id FROM ordens WHERE cliente_id = ? AND empresa_id = ?';
+  const ORC = 'SELECT id FROM orcamentos WHERE cliente_id = ? AND empresa_id = ?';
+  const arquivos = await env.DB.prepare(`SELECT f.arquivo_key AS k FROM fotos f JOIN avarias a ON a.id = f.avaria_id WHERE f.empresa_id = ? AND a.ordem_id IN (${ORD})
+    UNION ALL SELECT arquivo_key FROM fotos_entrega WHERE empresa_id = ? AND ordem_id IN (${ORD})
+    UNION ALL SELECT comprovante_key FROM lancamentos WHERE empresa_id = ? AND comprovante_key IS NOT NULL AND (ordem_id IN (${ORD}) OR orcamento_id IN (${ORC}))`)
+    .bind(E, id, E, E, id, E, E, id, E, id, E).all();
+  if (env.ARQUIVOS && arquivos.results.length) {
+    const chaves = arquivos.results.map(x => x.k);
+    for (let i = 0; i < chaves.length; i += 1000) await env.ARQUIVOS.delete(chaves.slice(i, i + 1000));
+  }
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM agendamentos WHERE cliente_id = ? AND empresa_id = ?').bind(id, E),
+    env.DB.prepare(`DELETE FROM fotos WHERE empresa_id = ? AND avaria_id IN (SELECT id FROM avarias WHERE empresa_id = ? AND ordem_id IN (${ORD}))`).bind(E, E, id, E),
+    env.DB.prepare(`DELETE FROM fotos_entrega WHERE empresa_id = ? AND ordem_id IN (${ORD})`).bind(E, id, E),
+    env.DB.prepare(`DELETE FROM avarias WHERE empresa_id = ? AND ordem_id IN (${ORD})`).bind(E, id, E),
+    env.DB.prepare(`DELETE FROM lancamentos WHERE empresa_id = ? AND (ordem_id IN (${ORD}) OR orcamento_id IN (${ORC}))`).bind(E, id, E, id, E),
+    env.DB.prepare(`DELETE FROM orcamento_itens WHERE empresa_id = ? AND orcamento_id IN (${ORC})`).bind(E, id, E),
+    env.DB.prepare('DELETE FROM orcamentos WHERE cliente_id = ? AND empresa_id = ?').bind(id, E),
+    env.DB.prepare('DELETE FROM ordens WHERE cliente_id = ? AND empresa_id = ?').bind(id, E),
+    env.DB.prepare('DELETE FROM veiculos WHERE cliente_id = ? AND empresa_id = ?').bind(id, E),
+    env.DB.prepare('DELETE FROM clientes WHERE id = ? AND empresa_id = ?').bind(id, E)
   ]);
-  if (!r[2].meta.changes) throw erro(404, 'Cliente não encontrado.');
-  return json({ ok: true });
+  return json({ ok: true, modo: 'tudo', apagado: historico });
 }
 
 async function excluirVeiculo(env, id) {
@@ -1772,7 +1821,7 @@ async function salvarAgendamento(req, env, eu, id) {
     atual = await env.DB.prepare('SELECT * FROM agendamentos WHERE id = ? AND empresa_id = ?').bind(id, env.E).first();
     if (!atual) throw erro(404, 'Agendamento não encontrado.');
   }
-  const c = await env.DB.prepare('SELECT id FROM clientes WHERE id = ? AND empresa_id = ?').bind(Number(b.cliente_id ?? atual?.cliente_id), env.E).first();
+  const c = await env.DB.prepare('SELECT id FROM clientes WHERE id = ? AND empresa_id = ? AND excluido = 0').bind(Number(b.cliente_id ?? atual?.cliente_id), env.E).first();
   if (!c) throw erro(400, 'Escolha o cliente.');
   let veiculoId = null;
   if (b.veiculo_id) {

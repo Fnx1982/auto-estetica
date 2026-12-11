@@ -61,11 +61,7 @@
           el('label', {}, 'Observações', el('input', { name: 'observacoes', maxlength: 500, value: c.observacoes || '' }))),
         el('div', { class: 'msg', style: 'margin-top:14px' }),
         el('div', { class: 'acoes', style: 'margin-top:16px' }, el('button', { class: 'botao', type: 'submit' }, c.id ? 'Salvar alterações' : 'Cadastrar cliente'),
-          c.id && admin ? el('button', { class: 'botao sec', type: 'button', onclick: async () => {
-            if (!(await confirmar(`Excluir o cliente ${c.nome} e os veículos dele?`))) return;
-            try { await API.req('/api/clientes/' + c.id, { metodo: 'DELETE' }); painel.replaceChildren(el('section', { class: 'card vazio' }, 'Cliente excluído.')); buscar(); }
-            catch (e) { mostrarMsg(f.querySelector('.msg'), e.message); }
-          } }, 'Excluir cliente') : null));
+          c.id && admin ? el('button', { class: 'botao sec', type: 'button', onclick: () => excluirCliente(c, f.querySelector('.msg')) }, 'Excluir cliente') : null));
       aplicarMascara(f.querySelector('[name=telefone]'), formatarTelefone);
       f.addEventListener('submit', async (ev) => {
         ev.preventDefault();
@@ -114,6 +110,51 @@
           el('span', {}, el('span', { class: 'st ' + o.status }, STATUS_NOME[o.status]), ' ', el('small', { style: 'display:inline' }, dataHora(o.entrada_em)))))
           : [el('div', { class: 'vazio' }, 'Nenhuma entrada ainda.')]));
       painel.replaceChildren(...[formCliente(c), veics, hist, admin ? cardLgpd(c) : null].filter(Boolean));
+    }
+
+    // Excluir cliente: sem histórico apaga direto; com histórico pergunta se mantém os valores no financeiro ou apaga tudo
+    async function excluirCliente(c, msg) {
+      const feito = (texto) => { painel.replaceChildren(el('section', { class: 'card vazio' }, texto)); buscar(); };
+      const apagar = (modo) => API.req('/api/clientes/' + c.id + (modo ? '?modo=' + modo : ''), { metodo: 'DELETE' });
+      try {
+        await apagar('');
+        return feito('Cliente excluído.');
+      } catch (e) {
+        if (e.codigo !== 'cliente_com_historico') { mostrarMsg(msg, e.message); return; }
+        const h = e.historico;
+        const resumo = [h.entradas ? `${h.entradas} entrada(s)` : null, h.orcamentos ? `${h.orcamentos} orçamento(s)` : null,
+          h.pagamentos ? `${h.pagamentos} pagamento(s) somando ${moeda(h.valor)}` : null].filter(Boolean).join(', ');
+        const escolha = await new Promise((resolve) => {
+          const dlg = el('dialog', { class: 'janela', style: 'width:min(560px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow-y:auto' });
+          const fechar = (v) => { dlg.close(); dlg.remove(); resolve(v); };
+          const confirmaNome = el('input', { placeholder: c.nome, autocomplete: 'off', 'aria-label': 'Digite o nome do cliente' });
+          const m = el('div', { class: 'msg' });
+          dlg.append(
+            el('div', { class: 'janela-corpo', style: 'flex-direction:column;gap:12px' },
+              el('h2', { style: 'margin:0' }, `Excluir ${c.nome}`),
+              el('p', { style: 'margin:0' }, `Este cliente tem histórico: ${resumo}. Escolha como excluir:`),
+              el('div', { class: 'card', style: 'padding:14px;display:flex;flex-direction:column;gap:8px' },
+                el('b', {}, 'Excluir e manter os valores (recomendado)'),
+                el('span', { class: 'dica', style: 'font-size:14px' }, 'Apaga nome, telefone, e-mail, placas e fotos, e o cliente some da lista. Os valores continuam no financeiro sem o nome, e as comissões já calculadas não mudam.'),
+                el('button', { type: 'button', class: 'botao', style: 'align-self:flex-start', onclick: () => fechar('manter') }, 'Excluir e manter os valores')),
+              el('div', { class: 'card', style: 'padding:14px;display:flex;flex-direction:column;gap:8px;border-color:#FCA5A5' },
+                el('b', {}, 'Apagar tudo, inclusive o financeiro'),
+                el('span', { class: 'dica', style: 'font-size:14px' }, 'Para dados de teste. Apaga entradas, orçamentos, pagamentos, comprovantes, fotos e agendamentos dele. O caixa, os relatórios e as comissões dos meses passados vão mudar. Não dá para desfazer.'),
+                el('label', {}, `Para confirmar, digite o nome: ${c.nome}`, confirmaNome),
+                el('button', { type: 'button', class: 'botao perigo', style: 'align-self:flex-start', onclick: () => {
+                  if (confirmaNome.value.trim().toLowerCase() !== c.nome.trim().toLowerCase()) { mostrarMsg(m, 'O nome digitado não confere.'); return; }
+                  fechar('tudo');
+                } }, 'Apagar tudo'), m)),
+            el('div', { class: 'janela-acoes' }, el('button', { type: 'button', class: 'botao sec', onclick: () => fechar(null) }, 'Voltar')));
+          dlg.addEventListener('cancel', (ev) => { ev.preventDefault(); fechar(null); });
+          document.body.append(dlg); dlg.showModal();
+        });
+        if (!escolha) return;
+        try {
+          await apagar(escolha);
+          feito(escolha === 'tudo' ? 'Cliente e todo o histórico dele foram apagados.' : 'Cliente excluído. Os valores continuam no financeiro, sem os dados pessoais.');
+        } catch (e2) { mostrarMsg(msg, e2.message); }
+      }
     }
 
     // Direitos do titular (LGPD): ver/baixar os dados e anonimizar
