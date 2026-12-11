@@ -46,7 +46,7 @@
       el('div', { class: 'dica', style: 'font-size:13px' }, rotulo),
       el('div', { class: 'titulo', style: `font-size:26px;font-weight:700;margin-top:6px;color:${cor || 'inherit'}` }, valor),
       sub ? el('div', { class: 'dica' }, sub) : null);
-    const grade = (...filhos) => el('div', { class: 'grade', style: 'grid-template-columns:repeat(auto-fit,minmax(190px,1fr))' }, ...filhos);
+    const grade = (...filhos) => el('div', { class: 'grade numeros', style: 'grid-template-columns:repeat(auto-fit,minmax(190px,1fr))' }, ...filhos);
     // tabela: colunas [{t:'Título', num:true}], linhas [[...]], rodapé opcional
     function tabela(colunas, linhas, rodape, vazio = 'Nada no período.') {
       return el('div', { class: 'tabela' }, el('table', { class: 'tabela-rel' },

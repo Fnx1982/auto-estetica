@@ -195,6 +195,7 @@
             o = await API.req('/api/orcamentos', { metodo: 'POST', corpo: {
               veiculo_id: veiculo.id, ordem_id: param('ordem') || null, itens: paraEnvio(), forma_pagamento: forma, desconto_extra_pct: extra.value } });
           }
+          if (!existente && param('agendamento')) { try { await API.req(`/api/agenda/${param('agendamento')}/status`, { metodo: 'POST', corpo: { status: 'concluido' } }); } catch { /* o orçamento já foi salvo */ } }
           history.replaceState(null, '', 'orcamentos.html?id=' + o.id);
           telaDetalhe(o);
         } catch (e) { mostrarMsg(msg, e.message); btn.disabled = false; }

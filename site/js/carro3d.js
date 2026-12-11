@@ -9,8 +9,9 @@ function carregarThree() {
   return THREE_PROMESSA;
 }
 
+// O three.js atual só funciona com WebGL2 (celulares e tablets muito antigos só têm WebGL1: esses ficam com as vistas 2D)
 function webglDisponivel() {
-  try { const c = document.createElement('canvas'); return !!(c.getContext('webgl2') || c.getContext('webgl')); } catch { return false; }
+  try { const c = document.createElement('canvas'); return !!c.getContext('webgl2'); } catch { return false; }
 }
 
 // Medidas em metros. O carro aponta para +X; o lado esquerdo fica em -Z.
@@ -43,16 +44,21 @@ function recortarX(poli, x1, x2) {
   return p;
 }
 
-async function criarCarro3D(alvo, { carroceria = 'sedan', aoClicar = () => {} } = {}) {
+async function criarCarro3D(alvo, { carroceria = 'sedan', aoClicar = () => {}, aoFalhar = () => {} } = {}) {
   const THREE = await carregarThree();
-  const largura = () => Math.max(280, alvo.clientWidth || 600);
-  const ALTURA = 380;
+  const largura = () => Math.max(240, alvo.clientWidth || 600);
+  // altura acompanha a largura: no celular o quadro fica mais baixo para sobrar tela
+  const altura = () => Math.round(Math.min(380, Math.max(250, largura() * 0.78)));
 
-  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'low-power' });
+  if (!renderer.getContext() || renderer.getContext().isContextLost()) throw new Error('WebGL indisponível');
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-  renderer.setSize(largura(), ALTURA);
+  renderer.setSize(largura(), altura());
   const canvas = renderer.domElement;
-  canvas.style.cssText = 'display:block;width:100%;height:' + ALTURA + 'px;touch-action:none;cursor:grab;border-radius:12px;background:linear-gradient(#F8FAFC,#E9EDF2)';
+  // touch-action pan-y: arrastar para cima/baixo rola a página; para os lados gira o carro
+  const estiloCanvas = () => 'display:block;width:100%;height:' + altura() + 'px;touch-action:pan-y;cursor:grab;border-radius:12px;background:linear-gradient(#F8FAFC,#E9EDF2)';
+  canvas.style.cssText = estiloCanvas();
+  canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); aoFalhar(); });
   canvas.setAttribute('role', 'img');
   canvas.setAttribute('aria-label', 'Carro em 3D: arraste para girar e clique numa peça');
   const dica = el('div', { style: 'position:absolute;left:12px;top:10px;font:600 13px Inter,sans-serif;color:#3A404C;background:rgba(255,255,255,.85);padding:6px 10px;border-radius:8px;pointer-events:none;display:none' });
@@ -60,7 +66,7 @@ async function criarCarro3D(alvo, { carroceria = 'sedan', aoClicar = () => {} } 
   alvo.replaceChildren(caixa);
 
   const cena = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(32, largura() / ALTURA, 0.1, 100);
+  const camera = new THREE.PerspectiveCamera(32, largura() / altura(), 0.1, 100);
   cena.add(new THREE.AmbientLight(0xffffff, 1.6));
   const sol = new THREE.DirectionalLight(0xffffff, 1.6); sol.position.set(4, 8, -5); cena.add(sol);
   const sol2 = new THREE.DirectionalLight(0xffffff, 0.6); sol2.position.set(-5, 4, 6); cena.add(sol2);
@@ -176,8 +182,15 @@ async function criarCarro3D(alvo, { carroceria = 'sedan', aoClicar = () => {} } 
   }
 
   // ---------- câmera (gira em volta do carro) ----------
-  let az = -0.75, elev = 0.32, dist = 9.2;
+  // a distância se ajusta à proporção da tela, para o carro inteiro caber também em tela estreita (celular em pé)
+  let az = -0.75, elev = 0.32, zoom = 1;
+  function distBase() {
+    const meiaV = (camera.fov * Math.PI / 180) / 2;
+    const meiaH = Math.atan(Math.tan(meiaV) * camera.aspect);
+    return Math.max(9.2, (3.05 / Math.tan(meiaH)) * 1.04);
+  }
   function posicionar() {
+    const dist = distBase() * zoom;
     camera.position.set(dist * Math.cos(elev) * Math.cos(az), 0.8 + dist * Math.sin(elev), dist * Math.cos(elev) * Math.sin(az));
     camera.lookAt(0, 0.75, 0);
     renderer.render(cena, camera);
@@ -211,7 +224,7 @@ async function criarCarro3D(alvo, { carroceria = 'sedan', aoClicar = () => {} } 
   canvas.addEventListener('pointerdown', (e) => {
     canvas.setPointerCapture(e.pointerId);
     ponteiros.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    arrasto = { x: e.clientX, y: e.clientY, az, elev, moveu: false };
+    arrasto = { x: e.clientX, y: e.clientY, az, elev, moveu: false, toque: e.pointerType === 'touch' };
     canvas.style.cursor = 'grabbing';
   });
   canvas.addEventListener('pointermove', (e) => {
@@ -219,14 +232,15 @@ async function criarCarro3D(alvo, { carroceria = 'sedan', aoClicar = () => {} } 
     if (ponteiros.size === 2) {
       const [a, b] = [...ponteiros.values()];
       const d = Math.hypot(a.x - b.x, a.y - b.y);
-      if (pinca) { dist = Math.min(14, Math.max(5, dist * (pinca / d))); posicionar(); }
+      if (pinca) { zoom = Math.min(1.5, Math.max(0.5, zoom * (pinca / d))); posicionar(); }
       pinca = d; if (arrasto) arrasto.moveu = true; return;
     }
     if (arrasto) {
       const dx = e.clientX - arrasto.x, dy = e.clientY - arrasto.y;
       if (Math.abs(dx) + Math.abs(dy) > 4) arrasto.moveu = true;
       az = arrasto.az + dx * 0.01;
-      elev = Math.min(1.35, Math.max(0.02, arrasto.elev + dy * 0.008));
+      // no toque, o movimento vertical é da página (rolagem); a altura da câmera muda pelos botões das vistas
+      if (!arrasto.toque) elev = Math.min(1.35, Math.max(0.02, arrasto.elev + dy * 0.008));
       posicionar();
       return;
     }
@@ -241,9 +255,13 @@ async function criarCarro3D(alvo, { carroceria = 'sedan', aoClicar = () => {} } 
   canvas.addEventListener('pointerup', soltar);
   canvas.addEventListener('pointercancel', soltar);
   canvas.addEventListener('pointerleave', () => { if (hover) { hover = null; dica.style.display = 'none'; pintar(); } });
-  canvas.addEventListener('wheel', (e) => { e.preventDefault(); dist = Math.min(14, Math.max(5, dist + Math.sign(e.deltaY) * 0.6)); posicionar(); }, { passive: false });
+  canvas.addEventListener('wheel', (e) => { e.preventDefault(); zoom = Math.min(1.5, Math.max(0.5, zoom + Math.sign(e.deltaY) * 0.065)); posicionar(); }, { passive: false });
 
-  const aoRedimensionar = () => { renderer.setSize(largura(), ALTURA); camera.aspect = largura() / ALTURA; camera.updateProjectionMatrix(); posicionar(); };
+  const aoRedimensionar = () => {
+    if (!alvo.clientWidth) return; // escondido (modo 2D)
+    renderer.setSize(largura(), altura()); canvas.style.cssText = estiloCanvas();
+    camera.aspect = largura() / altura(); camera.updateProjectionMatrix(); posicionar();
+  };
   const obs = new ResizeObserver(aoRedimensionar); obs.observe(alvo);
 
   let tipoAtual = null;
@@ -255,7 +273,7 @@ async function criarCarro3D(alvo, { carroceria = 'sedan', aoClicar = () => {} } 
     elemento: caixa,
     desenhar(novo) { estado = novo; pintar(); },
     trocarCarroceria: trocar,
-    vista(nome) { [az, elev] = VISTA[nome] || VISTA.livre; posicionar(); },
+    vista(nome) { [az, elev] = VISTA[nome] || VISTA.livre; zoom = 1; posicionar(); },
     destruir() { obs.disconnect(); renderer.dispose(); }
   };
 }

@@ -138,6 +138,7 @@
             catch { falhas++; }
           }
         }
+        if (param('agendamento')) { try { await API.req(`/api/agenda/${param('agendamento')}/status`, { metodo: 'POST', corpo: { status: 'concluido', ordem_id: r.ordem.id } }); } catch { /* a entrada já foi salva */ } }
         location.href = 'ordem.html?id=' + r.ordem.id + (falhas ? '&falhas=' + falhas : '');
       } catch (e) { mostrarMsg(msg, e.message); prog.textContent = ''; btn.disabled = false; }
     });
@@ -147,7 +148,7 @@
         const { usuario } = await montarLayout('entrada');
         const colabs = await API.req('/api/colaboradores');
         document.getElementById('colaborador').replaceChildren(el('option', { value: '' }, '— definir depois —'),
-          ...colabs.map(c => el('option', { value: c.id, selected: c.id === usuario.id }, c.nome)));
+          ...colabs.map(c => el('option', { value: c.id, selected: param('colaborador') ? String(c.id) === param('colaborador') : c.id === usuario.id }, c.nome)));
         aplicarMascara(document.getElementById('km'), formatarKm);
         desenharCarrocerias();
         atualizar();

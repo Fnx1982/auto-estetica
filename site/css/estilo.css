@@ -182,3 +182,29 @@ td { padding: 12px 6px; border-top: 1px solid #EEF0F3; vertical-align: middle; }
 .empresa-card { display: flex; flex-direction: column; gap: 10px; }
 .empresa-card .numeros { display: flex; gap: 18px; flex-wrap: wrap; font-size: 13px; color: #5B6270; }
 .empresa-card .numeros b { color: var(--texto); font-size: 16px; display: block; }
+
+/* ---------- Celular: tabelas viram cartões, números em 2 colunas ---------- */
+@media (max-width: 640px) {
+  .grade.numeros { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: 10px !important; }
+  .grade.numeros > .card { padding: 14px !important; min-width: 0; }
+  .grade.numeros .titulo { font-size: 20px !important; overflow-wrap: anywhere; }
+  .tabela { overflow-x: visible; }
+  table { min-width: 0 !important; width: 100% !important; border-collapse: separate !important; }
+  table thead { display: none; }
+  table, table tbody, table tfoot, table tr, table td { display: block; width: 100%; }
+  table tr { border: 1px solid var(--borda); border-radius: 12px; padding: 6px 12px; margin-bottom: 10px; background: #fff; }
+  table tfoot tr { background: #F6F7F9; }
+  table td { position: relative; padding: 7px 0 7px 44% !important; min-height: 32px;
+    border: 0 !important; border-bottom: 1px dashed var(--borda) !important; text-align: right !important; white-space: normal !important; overflow-wrap: anywhere; }
+  table tr td:last-child { border-bottom: 0 !important; }
+  table td::before { content: attr(data-label); position: absolute; left: 0; top: 8px; width: 42%; text-align: left; font-size: 12px; font-weight: 600;
+    text-transform: uppercase; color: #5B6270; }
+  table td[data-label=""] { padding-left: 0 !important; text-align: center !important; }
+  table td[data-label=""]::before, table td:not([data-label])::before { content: none; }
+  table td small, table td .dica { display: block; }
+  table td .acoes, table td > div { justify-content: flex-end; flex-wrap: wrap; }
+  table td:has(> button), table td:has(> .acoes) { padding-left: 0 !important; display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+  table td:has(> button)::before, table td:has(> .acoes)::before { content: none; }
+  table tr td:empty { display: none; }
+}
+@media print { table td::before { content: none !important; } }

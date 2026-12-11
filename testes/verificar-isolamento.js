@@ -3,7 +3,7 @@
 const fs = require('fs');
 const src = fs.readFileSync(require('path').join(__dirname, '..', 'worker', 'worker.js'), 'utf8');
 const TABELAS = ['usuarios', 'servicos', 'clientes', 'veiculos', 'ordens', 'avarias', 'fotos', 'fotos_entrega', 'orcamentos',
-  'orcamento_itens', 'produtos', 'movimentos_estoque', 'lancamentos', 'config', 'empresa', 'acessos_suporte'];
+  'orcamento_itens', 'produtos', 'movimentos_estoque', 'lancamentos', 'config', 'empresa', 'acessos_suporte', 'agendamentos'];
 const re = /(['"`])((?:\\.|(?!\1)[\s\S])*?)\1/g; // literais de texto
 const problemas = [];
 let m, n = 0;

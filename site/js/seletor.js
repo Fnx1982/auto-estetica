@@ -5,6 +5,7 @@
 
 function criarSeletorVeiculo(alvo, { aoMudar = () => {} } = {}) {
   let cliente = null, veiculo = null, modoNovo = false, fvNovo = null, timer = null;
+  let clienteSemVeiculo = null; // cliente que já existe, mas ainda sem carro cadastrado (ex.: veio da agenda)
   const camposNovo = {};
 
   function avisar() { aoMudar(veiculo, cliente); }
@@ -67,13 +68,48 @@ function criarSeletorVeiculo(alvo, { aoMudar = () => {} } = {}) {
   async function preselecionar(clienteId, veiculoId) {
     try {
       const c = await API.req('/api/clientes/' + clienteId);
-      const v = c.veiculos.find(x => String(x.id) === String(veiculoId)) || c.veiculos[0];
+      const v = c.veiculos.find(x => String(x.id) === String(veiculoId)) || (veiculoId ? null : c.veiculos[0]);
       if (v) return escolher(c, v);
+      return desenharVeiculoDoCliente(c);
     } catch { /* cai na busca */ }
     desenharBusca();
   }
 
+  // Cliente existe mas o carro não está cadastrado: cadastra o carro aqui mesmo, sem sair da tela
+  function desenharVeiculoDoCliente(c) {
+    modoNovo = false; cliente = null; veiculo = null; clienteSemVeiculo = c;
+    fvNovo = formVeiculo({});
+    const avisarNovo = () => aoMudar({ carroceria: fvNovo.carroceria.value, porte: fvNovo.porte.value }, null);
+    fvNovo.carroceria.addEventListener('change', avisarNovo);
+    fvNovo.porte.addEventListener('change', avisarNovo);
+    const dica = param('veiculo_texto');
+    alvo.replaceChildren(...[
+      el('div', { class: 'acoes', style: 'justify-content:space-between;margin-bottom:10px' },
+        el('h2', { style: 'margin:0' }, 'Cadastrar o veículo'),
+        el('button', { class: 'botao sec peq', type: 'button', onclick: () => { clienteSemVeiculo = null; desenharBusca(); avisar(); } }, 'Trocar cliente')),
+      el('div', { class: 'lista-item', style: 'margin-bottom:12px' }, el('div', {}, el('b', {}, c.nome), el('small', {}, c.telefone || 'sem telefone'))),
+      dica ? el('div', { class: 'alerta-box', style: 'margin-bottom:12px' }, 'Na agenda: ' + dica) : null,
+      ...(c.veiculos && c.veiculos.length ? [el('div', { style: 'margin-bottom:12px;display:flex;flex-direction:column;gap:6px' }, el('span', { class: 'dica' }, 'Ou escolha um carro já cadastrado:'),
+        ...c.veiculos.map(v => el('div', { class: 'lista-item', style: 'cursor:pointer', onclick: () => { clienteSemVeiculo = null; escolher(c, v); } },
+          el('b', {}, veiculoTexto(v)), el('span', { class: 'dica' }, 'escolher →'))))] : []),
+      fvNovo.el].filter(Boolean));
+    avisarNovo();
+  }
+
   async function confirmar() {
+    if (clienteSemVeiculo) {
+      const dados = await fvNovo.dados();
+      const placa = dados.placa.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+      if (placa) {
+        const achados = await API.req('/api/clientes?q=' + encodeURIComponent(placa));
+        const dono = achados.find(c => c.veiculos.some(v => v.placa === placa));
+        if (dono) throw new Error(`A placa ${placa} já está cadastrada para ${dono.nome}. Clique em "Trocar cliente" e escolha esse cliente.`);
+      }
+      const c2 = await API.req('/api/clientes/' + clienteSemVeiculo.id + '/veiculos', { metodo: 'POST', corpo: dados });
+      clienteSemVeiculo = null;
+      escolher(c2, c2.veiculos[c2.veiculos.length - 1]);
+      return { cliente, veiculo };
+    }
     if (!modoNovo) {
       if (!veiculo) throw new Error('Escolha o cliente e o veículo.');
       return { cliente, veiculo };
@@ -100,5 +136,5 @@ function criarSeletorVeiculo(alvo, { aoMudar = () => {} } = {}) {
   const pc = param('cliente'), pv = param('veiculo');
   if (pc) preselecionar(pc, pv); else desenharBusca();
 
-  return { confirmar, atual: () => ({ cliente, veiculo, modoNovo }) };
+  return { confirmar, atual: () => ({ cliente, veiculo, modoNovo: modoNovo || !!clienteSemVeiculo }) };
 }

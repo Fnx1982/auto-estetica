@@ -131,7 +131,7 @@
           el('button', { type: 'button', onclick: async () => { try { await API.req('/api/super/logout', { metodo: 'POST' }); } catch { /* sai mesmo assim */ } API.salvarTokenSuper(null); location.reload(); } }, 'Sair')),
         el('main', { class: 'pagina-sistema' },
           msg,
-          el('div', { class: 'grade', style: 'grid-template-columns:repeat(auto-fit,minmax(200px,1fr))', id: 'numeros' }),
+          el('div', { class: 'grade numeros', style: 'grid-template-columns:repeat(auto-fit,minmax(200px,1fr))', id: 'numeros' }),
           el('div', { class: 'acoes', style: 'justify-content:space-between' }, el('h2', { style: 'margin:0' }, 'Empresas'),
             el('div', { class: 'acoes' }, el('input', { type: 'search', id: 'filtro', placeholder: 'Buscar empresa', style: 'width:220px', oninput: desenharEmpresas, 'aria-label': 'Buscar empresa' }),
               el('button', { class: 'botao', type: 'button', onclick: novaEmpresa }, '+ Nova empresa'))),

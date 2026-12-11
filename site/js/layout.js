@@ -2,6 +2,7 @@
 
 const ITENS_MENU = [
   { id: 'painel', nome: 'Painel', href: 'painel.html' },
+  { id: 'agenda', nome: 'Agenda', href: 'agenda.html' },
   { id: 'entrada', nome: 'Entrada de veículo', href: 'entrada.html' },
   { id: 'patio', nome: 'Pátio', href: 'patio.html' },
   { id: 'clientes', nome: 'Clientes e veículos', href: 'clientes.html' },

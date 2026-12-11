@@ -593,7 +593,7 @@ async function superExcluirEmpresa(req, env, sa, id) {
   }
 
   // 2) banco: das tabelas "filhas" para as "mães" (por causa das chaves estrangeiras)
-  const tabelas = ['fotos', 'fotos_entrega', 'avarias', 'orcamento_itens', 'lancamentos', 'orcamentos', 'ordens',
+  const tabelas = ['agendamentos', 'fotos', 'fotos_entrega', 'avarias', 'orcamento_itens', 'lancamentos', 'orcamentos', 'ordens',
     'movimentos_estoque', 'produtos', 'veiculos', 'clientes', 'servicos'];
   await env.DB.batch([
     ...tabelas.map(t => env.DB.prepare(`DELETE FROM ${t} WHERE empresa_id = ?`).bind(id)),
@@ -786,6 +786,17 @@ async function rotasGestao(req, env, eu, p, m) {
   if (p === '/api/produtos' && m === 'POST') { exigirAdmin(eu); return salvarProduto(req, env, null); }
   if ((x = p.match(/^\/api\/produtos\/(\d+)$/)) && m === 'PUT') { exigirAdmin(eu); return salvarProduto(req, env, Number(x[1])); }
   if ((x = p.match(/^\/api\/produtos\/(\d+)\/movimentos$/)) && m === 'POST') return movimentarEstoque(req, env, eu, Number(x[1]));
+
+  // Agenda (hora marcada para lavagem/serviço ou para orçamento)
+  if (p === '/api/agenda' && m === 'GET') { const q = new URL(req.url).searchParams; return listarAgenda(env, q.get('de'), q.get('ate')); }
+  if (p === '/api/agenda' && m === 'POST') return salvarAgendamento(req, env, eu, null);
+  if (p === '/api/agenda/horarios' && m === 'GET') { const q = new URL(req.url).searchParams; return horariosLivres(env, q.get('data'), Number(q.get('duracao')) || 60, q.get('colaborador'), Number(q.get('ignorar')) || 0); }
+  if (p === '/api/agenda/config' && m === 'PUT') { exigirAdmin(eu); return salvarConfigAgenda(req, env); }
+  if ((x = p.match(/^\/api\/agenda\/(\d+)$/))) {
+    if (m === 'PUT') return salvarAgendamento(req, env, eu, Number(x[1]));
+    if (m === 'DELETE') return excluirAgendamento(env, Number(x[1]));
+  }
+  if ((x = p.match(/^\/api\/agenda\/(\d+)\/status$/)) && m === 'POST') return statusAgendamento(req, env, Number(x[1]));
 
   // Painel
   if (p === '/api/painel' && m === 'GET') return painel(env, eu);
@@ -1416,17 +1427,20 @@ async function movimentarEstoque(req, env, eu, id) {
 // ---------------- Painel ----------------
 async function painel(env, eu) {
   const hoje = hojeSP().data;
-  const [st, orc, comp, caixa] = await env.DB.batch([
+  const [st, orc, comp, caixa, ag] = await env.DB.batch([
     env.DB.prepare("SELECT status, COUNT(*) AS n FROM ordens WHERE empresa_id = ? AND status IN ('fila','execucao','pronto') GROUP BY status").bind(env.E),
     env.DB.prepare("SELECT COUNT(*) AS n FROM orcamentos WHERE empresa_id = ? AND status = 'enviado' AND validade >= ?").bind(env.E, hoje),
     env.DB.prepare('SELECT nome, quantidade, minimo, unidade FROM produtos WHERE empresa_id = ? AND ativo = 1 AND quantidade <= minimo ORDER BY nome').bind(env.E),
-    env.DB.prepare("SELECT tipo, COALESCE(SUM(valor), 0) AS total FROM lancamentos WHERE empresa_id = ? AND data = ? AND status = 'pago' GROUP BY tipo").bind(env.E, hoje)
+    env.DB.prepare("SELECT tipo, COALESCE(SUM(valor), 0) AS total FROM lancamentos WHERE empresa_id = ? AND data = ? AND status = 'pago' GROUP BY tipo").bind(env.E, hoje),
+    env.DB.prepare(`SELECT a.id, a.hora, a.tipo, a.status, a.veiculo_texto, c.nome AS cliente_nome, v.modelo, v.placa FROM agendamentos a
+      JOIN clientes c ON c.id = a.cliente_id LEFT JOIN veiculos v ON v.id = a.veiculo_id
+      WHERE a.empresa_id = ? AND a.data = ? AND a.status IN ('agendado','confirmado','chegou') ORDER BY a.hora`).bind(env.E, hoje)
   ]);
   const por = Object.fromEntries(st.results.map(r => [r.status, r.n]));
   const cx = Object.fromEntries(caixa.results.map(r => [r.tipo, r.total]));
   return json({
     fila: por.fila || 0, execucao: por.execucao || 0, pronto: por.pronto || 0,
-    orcamentos_aguardando: orc.results[0].n, comprar: comp.results,
+    orcamentos_aguardando: orc.results[0].n, comprar: comp.results, agenda_hoje: ag.results,
     caixa_hoje: eu.papel === 'admin' ? { entradas: cx.entrada || 0, saidas: cx.saida || 0 } : null
   });
 }
@@ -1439,10 +1453,11 @@ async function excluirCliente(env, id) {
   ]);
   if (o.results[0].n || q.results[0].n) throw erro(409, 'Este cliente tem entradas ou orçamentos registrados e não pode ser excluído. Você pode editar os dados dele.');
   const r = await env.DB.batch([
+    env.DB.prepare('DELETE FROM agendamentos WHERE cliente_id = ? AND empresa_id = ?').bind(id, env.E),
     env.DB.prepare('DELETE FROM veiculos WHERE cliente_id = ? AND empresa_id = ?').bind(id, env.E),
     env.DB.prepare('DELETE FROM clientes WHERE id = ? AND empresa_id = ?').bind(id, env.E)
   ]);
-  if (!r[1].meta.changes) throw erro(404, 'Cliente não encontrado.');
+  if (!r[2].meta.changes) throw erro(404, 'Cliente não encontrado.');
   return json({ ok: true });
 }
 
@@ -1454,7 +1469,10 @@ async function excluirVeiculo(env, id) {
     env.DB.prepare('SELECT COUNT(*) AS n FROM orcamentos WHERE veiculo_id = ? AND empresa_id = ?').bind(id, env.E)
   ]);
   if (o.results[0].n || q.results[0].n) throw erro(409, 'Este veículo tem entradas ou orçamentos registrados e não pode ser excluído. Você pode editar os dados dele.');
-  await env.DB.prepare('DELETE FROM veiculos WHERE id = ? AND empresa_id = ?').bind(id, env.E).run();
+  await env.DB.batch([
+    env.DB.prepare('UPDATE agendamentos SET veiculo_id = NULL WHERE veiculo_id = ? AND empresa_id = ?').bind(id, env.E),
+    env.DB.prepare('DELETE FROM veiculos WHERE id = ? AND empresa_id = ?').bind(id, env.E)
+  ]);
   return detalheCliente(env, v.cliente_id);
 }
 
@@ -1471,9 +1489,10 @@ async function excluirOrdem(env, id) {
     env.DB.prepare('DELETE FROM fotos_entrega WHERE ordem_id = ? AND empresa_id = ?').bind(id, env.E),
     env.DB.prepare('DELETE FROM avarias WHERE ordem_id = ? AND empresa_id = ?').bind(id, env.E),
     env.DB.prepare('UPDATE orcamentos SET ordem_id = NULL WHERE ordem_id = ? AND empresa_id = ?').bind(id, env.E),
+    env.DB.prepare("UPDATE agendamentos SET ordem_id = NULL, status = CASE WHEN status = 'concluido' THEN 'chegou' ELSE status END WHERE ordem_id = ? AND empresa_id = ?").bind(id, env.E),
     env.DB.prepare('DELETE FROM ordens WHERE id = ? AND empresa_id = ?').bind(id, env.E)
   ]);
-  if (!r[4].meta.changes) throw erro(404, 'Entrada não encontrada.');
+  if (!r[5].meta.changes) throw erro(404, 'Entrada não encontrada.');
   return json({ ok: true });
 }
 
@@ -1651,6 +1670,167 @@ async function pagarColaborador(req, env, eu) {
     VALUES (?, 'saida', ?, ?, ?, ?, ?, ?, ?)`)
     .bind(env.E, tipo, `${tipo === 'salario' ? 'Salário' : 'Comissão'} ${m}/${ano} · ${u.nome}`, valor, hojeSP().data, u.id, mes, eu.id).run();
   return financeiro(env, mes);
+}
+
+
+// ============================================================
+// AGENDA — hora marcada para lavagem/serviço ou para orçamento
+// ============================================================
+const STATUS_AGENDA = ['agendado', 'confirmado', 'chegou', 'concluido', 'cancelado', 'faltou'];
+const ATIVOS_AGENDA = ['agendado', 'confirmado', 'chegou'];
+const minutos = (h) => { const [a, b] = String(h).split(':').map(Number); return a * 60 + b; };
+const hhmm = (m) => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+const validaHora = (h) => /^([01]\d|2[0-3]):[0-5]\d$/.test(String(h || ''));
+const validaDia = (d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d || ''));
+const diaSemana = (d) => new Date(d + 'T12:00:00Z').getUTCDay(); // 0 = domingo
+
+function cfgAgenda(c) {
+  return {
+    inicio: validaHora(c.agenda_inicio) ? c.agenda_inicio : '08:00',
+    fim: validaHora(c.agenda_fim) ? c.agenda_fim : '18:00',
+    intervalo: [15, 20, 30, 45, 60].includes(Number(c.agenda_intervalo)) ? Number(c.agenda_intervalo) : 30,
+    vagas: Math.min(20, Math.max(1, Number(c.agenda_vagas) || 1)),
+    dias: /^[0-6]{0,7}$/.test(String(c.agenda_dias ?? '')) ? String(c.agenda_dias ?? '123456') : '123456'
+  };
+}
+
+async function salvarConfigAgenda(req, env) {
+  const b = await corpo(req);
+  await lerConfig(env);
+  if (!validaHora(b.inicio) || !validaHora(b.fim) || minutos(b.fim) <= minutos(b.inicio)) throw erro(400, 'Horário de funcionamento inválido (o fim precisa ser depois do início).');
+  const intervalo = Number(b.intervalo), vagas = Number(b.vagas);
+  if (![15, 20, 30, 45, 60].includes(intervalo)) throw erro(400, 'Intervalo inválido.');
+  if (!Number.isInteger(vagas) || vagas < 1 || vagas > 20) throw erro(400, 'Vagas por horário: de 1 a 20.');
+  const dias = String(b.dias || '').replace(/[^0-6]/g, '').split('').filter((c, i, a) => a.indexOf(c) === i).sort().join('');
+  if (!dias) throw erro(400, 'Marque pelo menos um dia de funcionamento.');
+  await env.DB.prepare('UPDATE config SET agenda_inicio = ?, agenda_fim = ?, agenda_intervalo = ?, agenda_vagas = ?, agenda_dias = ? WHERE empresa_id = ?')
+    .bind(b.inicio, b.fim, intervalo, vagas, dias, env.E).run();
+  return json(cfgAgenda(await lerConfig(env)));
+}
+
+const SQL_AGENDA = `SELECT a.*, c.nome AS cliente_nome, c.telefone AS cliente_telefone, v.marca, v.modelo, v.placa, v.porte, u.nome AS colaborador_nome
+  FROM agendamentos a JOIN clientes c ON c.id = a.cliente_id LEFT JOIN veiculos v ON v.id = a.veiculo_id LEFT JOIN usuarios u ON u.id = a.colaborador_id /*filtro-no-uso*/`;
+// SQL_AGENDA é sempre usado com "WHERE a.empresa_id = ? ..."
+
+function agendamentoSaida(a) {
+  let servicos = [];
+  try { servicos = a.servicos ? JSON.parse(a.servicos) : []; } catch { servicos = []; }
+  return { ...a, servicos, fim: hhmm(minutos(a.hora) + a.duracao_min) };
+}
+
+async function listarAgenda(env, de, ate) {
+  const hoje = hojeSP().data;
+  de = validaDia(de) ? de : hoje;
+  ate = validaDia(ate) ? ate : de;
+  if (ate < de) [de, ate] = [ate, de];
+  const r = await env.DB.prepare(`${SQL_AGENDA} WHERE a.empresa_id = ? AND a.data BETWEEN ? AND ? ORDER BY a.data, a.hora, a.id LIMIT 1000`).bind(env.E, de, ate).all();
+  return json({ de, ate, hoje, config: cfgAgenda(await lerConfig(env)), agendamentos: r.results.map(agendamentoSaida) });
+}
+
+// Ocupação de um dia: lista de [inicio, fim, colaborador_id] dos agendamentos ativos
+async function ocupacaoDoDia(env, data, ignorarId) {
+  const r = await env.DB.prepare(`SELECT id, hora, duracao_min, colaborador_id FROM agendamentos
+    WHERE empresa_id = ? AND data = ? AND status IN ('agendado','confirmado','chegou') AND id <> ?`).bind(env.E, data, ignorarId || 0).all();
+  return r.results.map(a => [minutos(a.hora), minutos(a.hora) + a.duracao_min, a.colaborador_id]);
+}
+
+// Maior número de agendamentos ao mesmo tempo dentro do intervalo [ini, fim)
+function picoNoIntervalo(ocup, ini, fim) {
+  const pontos = [ini, ...ocup.map(o => o[0]).filter(t => t > ini && t < fim)];
+  return Math.max(0, ...pontos.map(t => ocup.filter(o => o[0] <= t && o[1] > t).length));
+}
+
+function problemasDoHorario(cfg, ocup, data, hora, duracao, colaboradorId) {
+  const ini = minutos(hora), fim = ini + duracao, lista = [];
+  if (!cfg.dias.includes(String(diaSemana(data)))) lista.push('a empresa não abre neste dia');
+  else if (ini < minutos(cfg.inicio) || fim > minutos(cfg.fim)) lista.push(`fora do horário de funcionamento (${cfg.inicio} às ${cfg.fim})`);
+  if (picoNoIntervalo(ocup, ini, fim) >= cfg.vagas) lista.push(`horário lotado (${cfg.vagas} vaga${cfg.vagas > 1 ? 's' : ''} por horário)`);
+  if (colaboradorId && ocup.some(o => o[2] === colaboradorId && o[0] < fim && o[1] > ini)) lista.push('o colaborador já tem outro agendamento nesse horário');
+  return lista;
+}
+
+async function horariosLivres(env, data, duracao, colaborador, ignorar) {
+  if (!validaDia(data)) throw erro(400, 'Data inválida.');
+  duracao = Math.min(600, Math.max(15, Math.round(duracao)));
+  const cfg = cfgAgenda(await lerConfig(env));
+  const colab = colaborador ? await colabDaEmpresa(env, colaborador) : null;
+  const ocup = await ocupacaoDoDia(env, data, ignorar);
+  const aberto = cfg.dias.includes(String(diaSemana(data)));
+  const horarios = [];
+  for (let t = minutos(cfg.inicio); t + duracao <= minutos(cfg.fim); t += cfg.intervalo) {
+    const pico = picoNoIntervalo(ocup, t, t + duracao);
+    const colabOcupado = !!(colab && ocup.some(o => o[2] === colab && o[0] < t + duracao && o[1] > t));
+    horarios.push({ hora: hhmm(t), vagas_livres: Math.max(0, cfg.vagas - pico), livre: pico < cfg.vagas && !colabOcupado, colaborador_ocupado: colabOcupado });
+  }
+  return json({ data, aberto, config: cfg, horarios: aberto ? horarios : [] });
+}
+
+async function salvarAgendamento(req, env, eu, id) {
+  const b = await corpo(req);
+  let atual = null;
+  if (id) {
+    atual = await env.DB.prepare('SELECT * FROM agendamentos WHERE id = ? AND empresa_id = ?').bind(id, env.E).first();
+    if (!atual) throw erro(404, 'Agendamento não encontrado.');
+  }
+  const c = await env.DB.prepare('SELECT id FROM clientes WHERE id = ? AND empresa_id = ?').bind(Number(b.cliente_id ?? atual?.cliente_id), env.E).first();
+  if (!c) throw erro(400, 'Escolha o cliente.');
+  let veiculoId = null;
+  if (b.veiculo_id) {
+    const v = await env.DB.prepare('SELECT id FROM veiculos WHERE id = ? AND cliente_id = ? AND empresa_id = ?').bind(Number(b.veiculo_id), c.id, env.E).first();
+    if (!v) throw erro(400, 'Veículo não pertence a este cliente.');
+    veiculoId = v.id;
+  }
+  const data = String(b.data || ''), hora = String(b.hora || '');
+  if (!validaDia(data)) throw erro(400, 'Escolha a data.');
+  if (!validaHora(hora)) throw erro(400, 'Escolha o horário.');
+  const tipo = b.tipo === 'orcamento' ? 'orcamento' : 'servico';
+  const colab = await colabDaEmpresa(env, b.colaborador_id);
+  // serviços escolhidos (só os da empresa); a duração vem deles se não for informada
+  const ids = [...new Set((Array.isArray(b.servicos) ? b.servicos : []).map(Number).filter(Boolean))].slice(0, 20);
+  const servs = ids.length ? (await env.DB.prepare(`SELECT id, nome, duracao_min FROM servicos WHERE empresa_id = ? AND id IN (${ids.map(() => '?').join(',')})`).bind(env.E, ...ids).all()).results : [];
+  let duracao = Math.round(Number(b.duracao_min));
+  if (!Number.isFinite(duracao) || duracao <= 0) duracao = servs.reduce((a, x) => a + (x.duracao_min || 0), 0) || (tipo === 'orcamento' ? 30 : 60);
+  if (duracao < 10 || duracao > 600) throw erro(400, 'Duração entre 10 minutos e 10 horas.');
+
+  if (!b.forcar) {
+    const cfg = cfgAgenda(await lerConfig(env));
+    const probs = problemasDoHorario(cfg, await ocupacaoDoDia(env, data, id), data, hora, duracao, colab);
+    if (probs.length) { const e = erro(409, 'Não dá para agendar: ' + probs.join('; ') + '.'); e.codigo = 'conflito_agenda'; throw e; }
+  }
+  const vals = [c.id, veiculoId, String(b.veiculo_texto || '').trim().slice(0, 80) || null, tipo, JSON.stringify(servs.map(x => ({ id: x.id, nome: x.nome }))),
+    data, hora, duracao, colab, String(b.obs || '').trim().slice(0, 300) || null];
+  if (id) {
+    // remarcar volta para "agendado" (a confirmação era para o horário antigo)
+    const remarcou = atual.data !== data || atual.hora !== hora;
+    await env.DB.prepare(`UPDATE agendamentos SET cliente_id = ?, veiculo_id = ?, veiculo_texto = ?, tipo = ?, servicos = ?, data = ?, hora = ?, duracao_min = ?,
+      colaborador_id = ?, obs = ?${remarcou && atual.status === 'confirmado' ? ", status = 'agendado'" : ''} WHERE id = ? AND empresa_id = ?`).bind(...vals, id, env.E).run();
+  } else {
+    const r = await env.DB.prepare(`INSERT INTO agendamentos (empresa_id, cliente_id, veiculo_id, veiculo_texto, tipo, servicos, data, hora, duracao_min, colaborador_id, obs, criado_por)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(env.E, ...vals, eu.id).run();
+    id = r.meta.last_row_id;
+  }
+  return json(agendamentoSaida(await env.DB.prepare(`${SQL_AGENDA} WHERE a.id = ? AND a.empresa_id = ?`).bind(id, env.E).first()), atual ? 200 : 201);
+}
+
+async function statusAgendamento(req, env, id) {
+  const b = await corpo(req);
+  if (!STATUS_AGENDA.includes(b.status)) throw erro(400, 'Situação inválida.');
+  let ordemId = null;
+  if (b.ordem_id) {
+    const o = await env.DB.prepare('SELECT id FROM ordens WHERE id = ? AND empresa_id = ?').bind(Number(b.ordem_id), env.E).first();
+    if (!o) throw erro(400, 'Entrada inválida.');
+    ordemId = o.id;
+  }
+  const r = await env.DB.prepare(`UPDATE agendamentos SET status = ?${ordemId ? ', ordem_id = ?' : ''} WHERE id = ? AND empresa_id = ?`)
+    .bind(...(ordemId ? [b.status, ordemId] : [b.status]), id, env.E).run();
+  if (!r.meta.changes) throw erro(404, 'Agendamento não encontrado.');
+  return json(agendamentoSaida(await env.DB.prepare(`${SQL_AGENDA} WHERE a.id = ? AND a.empresa_id = ?`).bind(id, env.E).first()));
+}
+
+async function excluirAgendamento(env, id) {
+  const r = await env.DB.prepare('DELETE FROM agendamentos WHERE id = ? AND empresa_id = ?').bind(id, env.E).run();
+  if (!r.meta.changes) throw erro(404, 'Agendamento não encontrado.');
+  return json({ ok: true });
 }
 
 // ============================================================
@@ -1846,7 +2026,7 @@ async function relacaoPagamento(env, id, mes) {
 // Só os dados da própria empresa
 async function backup(env) {
   const tabelas = ['servicos', 'clientes', 'veiculos', 'ordens', 'avarias', 'fotos', 'fotos_entrega', 'orcamentos', 'orcamento_itens',
-    'produtos', 'movimentos_estoque', 'lancamentos'];
+    'produtos', 'movimentos_estoque', 'lancamentos', 'agendamentos'];
   const out = { gerado_em: new Date().toISOString(), aviso: 'Backup dos dados da empresa. As fotos e comprovantes ficam no armazenamento de arquivos (R2); aqui vão os caminhos deles.' };
   out.empresa = await lerEmpresa(env);
   out.config = await env.DB.prepare('SELECT * FROM config WHERE empresa_id = ?').bind(env.E).first();
@@ -1859,14 +2039,15 @@ async function backup(env) {
 async function dadosDoCliente(env, id) {
   const c = await env.DB.prepare('SELECT * FROM clientes WHERE id = ? AND empresa_id = ?').bind(id, env.E).first();
   if (!c) throw erro(404, 'Cliente não encontrado.');
-  const [v, o, a, q, l] = await env.DB.batch([
+  const [v, o, a, q, l, ag] = await env.DB.batch([
     env.DB.prepare('SELECT * FROM veiculos WHERE cliente_id = ? AND empresa_id = ?').bind(id, env.E),
     env.DB.prepare('SELECT id, status, km, objetos, observacoes, entrada_em, saida_em, checklist, checklist_obs, entrega_confirmada_em FROM ordens WHERE cliente_id = ? AND empresa_id = ?').bind(id, env.E),
     env.DB.prepare('SELECT a.* FROM avarias a JOIN ordens o ON o.id = a.ordem_id WHERE o.cliente_id = ? AND a.empresa_id = ?').bind(id, env.E),
     env.DB.prepare('SELECT * FROM orcamentos WHERE cliente_id = ? AND empresa_id = ?').bind(id, env.E),
-    env.DB.prepare("SELECT l.id, l.valor, l.data, l.status, l.forma_pagamento, l.descricao FROM lancamentos l JOIN ordens o ON o.id = l.ordem_id WHERE o.cliente_id = ? AND l.empresa_id = ? AND l.tipo = 'entrada'").bind(id, env.E)
+    env.DB.prepare("SELECT l.id, l.valor, l.data, l.status, l.forma_pagamento, l.descricao FROM lancamentos l JOIN ordens o ON o.id = l.ordem_id WHERE o.cliente_id = ? AND l.empresa_id = ? AND l.tipo = 'entrada'").bind(id, env.E),
+    env.DB.prepare('SELECT id, data, hora, tipo, status, servicos, veiculo_texto, obs FROM agendamentos WHERE cliente_id = ? AND empresa_id = ?').bind(id, env.E)
   ]);
-  const dados = { exportado_em: new Date().toISOString(), cliente: c, veiculos: v.results, atendimentos: o.results, avarias: a.results, orcamentos: q.results, pagamentos: l.results };
+  const dados = { exportado_em: new Date().toISOString(), cliente: c, veiculos: v.results, atendimentos: o.results, avarias: a.results, orcamentos: q.results, pagamentos: l.results, agendamentos: ag.results };
   return new Response(JSON.stringify(dados, null, 1), { headers: { 'Content-Type': 'application/json; charset=utf-8',
     'Content-Disposition': `attachment; filename="dados-cliente-${id}.json"` } });
 }
@@ -1887,6 +2068,7 @@ async function anonimizarCliente(env, id) {
     env.DB.prepare(`DELETE FROM fotos_entrega WHERE empresa_id = ? AND ordem_id IN (${ordensDoCliente})`).bind(E, id, E),
     env.DB.prepare('UPDATE clientes SET nome = ?, telefone = NULL, email = NULL, observacoes = NULL WHERE id = ? AND empresa_id = ?').bind(novo, id, E),
     env.DB.prepare('UPDATE veiculos SET placa = NULL, cor = NULL WHERE cliente_id = ? AND empresa_id = ?').bind(id, E),
+    env.DB.prepare('UPDATE agendamentos SET obs = NULL, veiculo_texto = NULL WHERE cliente_id = ? AND empresa_id = ?').bind(id, E),
     env.DB.prepare('UPDATE ordens SET objetos = NULL, observacoes = NULL, checklist_obs = NULL, entrega_token = NULL WHERE cliente_id = ? AND empresa_id = ?').bind(id, E),
     env.DB.prepare("UPDATE orcamentos SET token = 'anonimizado-' || id WHERE cliente_id = ? AND empresa_id = ?").bind(id, E),
     env.DB.prepare(`UPDATE lancamentos SET descricao = REPLACE(descricao, ?, ?) WHERE empresa_id = ? AND ordem_id IN (${ordensDoCliente})`).bind(c.nome, novo, E, id, E),

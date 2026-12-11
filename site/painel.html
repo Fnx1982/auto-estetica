@@ -19,9 +19,14 @@
       </div>
       <div id="msg" class="msg"></div>
 
-      <div class="grade" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr))" id="numeros"></div>
+      <div class="grade numeros" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr))" id="numeros"></div>
 
       <div class="linha">
+        <section class="card col" style="flex:1 1 360px">
+          <div class="acoes" style="justify-content:space-between"><h2 style="margin:0">Agenda de hoje</h2><a class="botao sec peq" href="agenda.html?modo=dia" style="text-decoration:none">+ Agendar</a></div>
+          <div id="agenda-hoje"></div>
+          <a href="agenda.html">Abrir agenda →</a>
+        </section>
         <section class="card col" style="flex:1 1 360px">
           <h2 style="margin:0">Pátio agora</h2>
           <div id="patio"></div>
@@ -60,6 +65,7 @@
 
         const [p, abertas] = await Promise.all([API.req('/api/painel'), API.req('/api/ordens?status=abertas')]);
         document.getElementById('numeros').replaceChildren(
+          numero('Agendados hoje', p.agenda_hoje.length, 'agenda.html?modo=dia'),
           numero('No pátio agora', p.fila + p.execucao + p.pronto, 'patio.html'),
           numero('Prontos p/ retirada', p.pronto, 'patio.html', '#15803D'),
           numero('Orçamentos aguardando resposta', p.orcamentos_aguardando, 'orcamentos.html'),
@@ -70,6 +76,13 @@
           el('div', {}, el('a', { href: 'ordem.html?id=' + o.id }, el('b', {}, [o.marca, o.modelo].filter(Boolean).join(' ') || 'Veículo')),
             el('small', {}, `${o.cliente_nome}${o.placa ? ' · ' + o.placa : ''}${o.colaborador_nome ? ' · ' + o.colaborador_nome : ''}`)),
           el('span', { class: 'st ' + o.status }, ST[o.status]))) : [el('div', { class: 'vazio' }, 'Nenhum carro no pátio.')]));
+
+        const STA = { agendado: 'Agendado', confirmado: 'Confirmado', chegou: 'Chegou' };
+        document.getElementById('agenda-hoje').replaceChildren(...(p.agenda_hoje.length ? p.agenda_hoje.map(a => el('div', { class: 'lista-item' },
+          el('div', {}, el('a', { href: 'agenda.html?modo=dia' }, el('b', {}, `${a.hora} · ${a.cliente_nome}`)),
+            el('small', {}, [(a.modelo ? [a.modelo, a.placa].filter(Boolean).join(' · ') : a.veiculo_texto), a.tipo === 'orcamento' ? 'orçamento' : null].filter(Boolean).join(' · ') || '—')),
+          el('span', { class: 'st ' + (a.status === 'chegou' ? 'alerta' : a.status === 'confirmado' ? 'enviado' : 'fila') }, STA[a.status])))
+          : [el('div', { class: 'vazio' }, 'Nenhum horário marcado para hoje.')]));
 
         document.getElementById('compras').replaceChildren(...(p.comprar.length ? p.comprar.map(c => el('div', { class: 'lista-item' },
           el('span', {}, c.nome), el('b', { style: 'color:#C2410C' }, `${c.quantidade} / mín. ${c.minimo}`)))

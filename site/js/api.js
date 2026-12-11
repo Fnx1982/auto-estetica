@@ -40,7 +40,7 @@ const API = {
       location.href = 'index.html';
       throw new Error(dados.erro || 'Sessão expirada.');
     }
-    if (!r.ok) throw new Error(dados.erro || 'Erro ' + r.status);
+    if (!r.ok) { const e = new Error(dados.erro || 'Erro ' + r.status); e.status = r.status; e.codigo = dados.codigo; throw e; }
     return dados;
   },
 
@@ -277,4 +277,28 @@ function salvarBlob(blob, nome) {
 function baixarCSV(nome, linhas) {
   const esc = (v) => { const s = v == null ? '' : typeof v === 'number' ? String(v).replace('.', ',') : String(v); return /[;"\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
   salvarBlob(new Blob(['﻿' + linhas.map(l => l.map(esc).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' }), nome);
+}
+
+// ---------- Tabelas no celular ----------
+// No celular cada linha da tabela vira um cartão; o nome de cada coluna vem do cabeçalho (data-label).
+function rotularTabelas(raiz = document) {
+  raiz.querySelectorAll('table').forEach(t => {
+    const ths = [...t.querySelectorAll('thead th')].map(th => th.textContent.trim());
+    if (!ths.length) return;
+    t.querySelectorAll('tbody tr, tfoot tr').forEach(tr => {
+      let i = 0;
+      for (const td of tr.children) {
+        if (!td.hasAttribute('data-label')) td.setAttribute('data-label', td.colSpan > 1 ? '' : (ths[i] || ''));
+        i += td.colSpan || 1;
+      }
+    });
+  });
+}
+if (typeof MutationObserver === 'function') {
+  let agendado = false;
+  new MutationObserver(() => {
+    if (agendado) return;
+    agendado = true;
+    requestAnimationFrame(() => { agendado = false; rotularTabelas(); });
+  }).observe(document.documentElement, { childList: true, subtree: true });
 }
