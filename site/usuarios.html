@@ -32,6 +32,8 @@
           <label>Nome<input name="nome" required maxlength="80"></label>
           <label>Usuário<input name="usuario" required autocapitalize="none" autocomplete="off">
             <span class="dica">3 a 30 caracteres, sem espaço</span></label>
+          <label>E-mail<input name="email" type="email" maxlength="120" autocomplete="off" placeholder="para recuperar a senha">
+            <span class="dica">Sem e-mail, só o administrador consegue trocar a senha</span></label>
           <label>Senha<input name="senha" type="password" autocomplete="new-password" minlength="8">
             <span class="dica" id="dica-senha">Mínimo de 8 caracteres</span></label>
           <label>Acesso
@@ -66,7 +68,7 @@
       const linhas = lista.map(u => {
         const proprio = u.id === eu.id;
         return el('tr', {},
-          el('td', {}, el('b', {}, u.nome), proprio ? ' (você)' : ''),
+          el('td', {}, el('b', {}, u.nome), proprio ? ' (você)' : '', el('small', { class: 'dica', style: 'display:block' }, u.email || 'sem e-mail')),
           el('td', {}, u.usuario),
           el('td', {}, el('span', { class: 'tag ' + (u.papel === 'admin' ? 'admin' : 'colab') }, u.papel === 'admin' ? 'Administrador' : 'Colaborador')),
           el('td', {}, moeda(u.salario), el('small', { class: 'dica', style: 'display:block' }, u.comissao_valor ? (u.comissao_tipo === 'fixo' ? moeda(u.comissao_valor) + ' por carro' : u.comissao_valor + '% do serviço') : 'sem comissão')),
@@ -89,6 +91,7 @@
     function editar(u) {
       editandoId = u.id;
       form.nome.value = u.nome;
+      form.email.value = u.email || '';
       form.usuario.value = u.usuario;
       form.usuario.disabled = true;
       form.senha.value = '';
@@ -132,7 +135,7 @@
       ev.preventDefault();
       const btn = form.querySelector('button[type=submit]');
       limparMsg(msgForm); btn.disabled = true;
-      const d = { nome: form.nome.value, papel: form.papel.value, salario: form.salario.value || 0, comissao_tipo: form.comissao_tipo.value, comissao_valor: form.comissao_valor.value || 0 };
+      const d = { nome: form.nome.value, email: form.email.value, papel: form.papel.value, salario: form.salario.value || 0, comissao_tipo: form.comissao_tipo.value, comissao_valor: form.comissao_valor.value || 0 };
       if (form.senha.value) d.senha = form.senha.value;
       try {
         if (editandoId) {

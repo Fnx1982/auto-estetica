@@ -84,12 +84,31 @@
     });
 
     document.getElementById('esqueci').addEventListener('click', () => {
-      const partes = [el('p', {}, 'Por segurança, a senha não é enviada por aqui.'),
-        el('p', { style: 'margin-top:8px' }, el('b', {}, 'Colaborador: '), 'peça ao administrador da sua empresa para criar uma senha nova em Colaboradores.'),
-        el('p', { style: 'margin-top:8px' }, el('b', {}, 'Administrador da empresa: '), 'fale com o suporte do sistema para redefinir.')];
-      if (marcaAtual && marcaAtual.whatsapp) partes.push(el('p', { style: 'margin-top:12px' },
-        el('a', { class: 'botao whats', target: '_blank', rel: 'noopener', href: linkWhats(marcaAtual.whatsapp, 'Olá! Esqueci minha senha do sistema. Meu usuário é: ' + (formLogin.elements.usuario.value || '')) }, 'Pedir ao administrador pelo WhatsApp')));
-      avisar('Esqueci minha senha', el('div', {}, ...partes));
+      const m = el('div', { class: 'msg' });
+      const cod = el('input', { value: campoCodigo.value, autocapitalize: 'none', placeholder: 'código da empresa' });
+      const usu = el('input', { value: formLogin.elements.usuario.value, autocapitalize: 'none', autocomplete: 'username' });
+      const enviar = el('button', { type: 'button', class: 'botao' }, 'Enviar link');
+      const dlg = el('dialog', { class: 'janela', style: 'width:min(460px,calc(100vw - 24px))' });
+      const fechar = () => { dlg.close(); dlg.remove(); };
+      enviar.addEventListener('click', async () => {
+        limparMsg(m); enviar.disabled = true;
+        try {
+          const r = await API.req('/api/senha/esqueci', { metodo: 'POST', corpo: { codigo: cod.value.trim().toLowerCase(), usuario: usu.value } });
+          mostrarMsg(m, r.mensagem + ' Confira também a caixa de spam.', 'ok');
+          enviar.style.display = 'none';
+        } catch (e) { mostrarMsg(m, e.message); enviar.disabled = false; }
+      });
+      const whats = marcaAtual && marcaAtual.whatsapp ? el('a', { target: '_blank', rel: 'noopener',
+        href: linkWhats(marcaAtual.whatsapp, 'Olá! Esqueci minha senha do sistema. Meu usuário é: ' + (usu.value || '')) }, 'pedir ao administrador pelo WhatsApp') : null;
+      dlg.append(
+        el('div', { class: 'janela-corpo', style: 'flex-direction:column;gap:12px' },
+          el('h2', { style: 'margin:0' }, 'Esqueci minha senha'),
+          el('p', {}, 'Enviamos um link para o e-mail cadastrado no seu usuário.'),
+          el('label', {}, 'Código da empresa', cod), el('label', {}, 'Usuário', usu), m,
+          el('p', { class: 'dica', style: 'font-size:13px' }, 'Sem e-mail cadastrado? Peça ao administrador da empresa para criar uma senha nova em Colaboradores', whats ? ', ou ' : '.', whats || '', whats ? '.' : '')),
+        el('div', { class: 'janela-acoes' }, el('button', { type: 'button', class: 'botao sec', onclick: fechar }, 'Fechar'), enviar));
+      dlg.addEventListener('cancel', (e) => { e.preventDefault(); fechar(); });
+      document.body.append(dlg); dlg.showModal(); (usu.value ? enviar : usu).focus();
     });
 
     iniciar();

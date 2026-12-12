@@ -102,7 +102,13 @@
       const f = el('form', { class: 'card', style: 'display:flex;flex-direction:column;gap:14px' },
         el('label', {}, 'Usuário', el('input', { name: 'usuario', required: true, autocapitalize: 'none', autocomplete: 'username' })),
         el('label', {}, 'Senha', el('input', { name: 'senha', type: 'password', required: true, autocomplete: 'current-password' })),
-        msg, el('button', { class: 'botao', type: 'submit' }, 'Entrar'));
+        msg, el('button', { class: 'botao', type: 'submit' }, 'Entrar'),
+        el('button', { class: 'botao sec', type: 'button', onclick: async () => {
+          const u = f.elements.usuario.value.trim();
+          if (!u) { mostrarMsg(msg, 'Digite o seu usuário e clique de novo em "Esqueci minha senha".'); f.elements.usuario.focus(); return; }
+          try { const r = await API.req('/api/super/esqueci', { metodo: 'POST', corpo: { usuario: u } }); mostrarMsg(msg, r.mensagem + ' Confira também o spam.', 'ok'); }
+          catch (e) { mostrarMsg(msg, e.message); }
+        } }, 'Esqueci minha senha'));
       f.addEventListener('submit', async (ev) => {
         ev.preventDefault(); limparMsg(msg);
         const d = Object.fromEntries(new FormData(f));
@@ -140,7 +146,8 @@
           el('section', { class: 'card' }, el('h2', {}, 'Acessos de suporte'),
             el('p', { class: 'dica', style: 'font-size:14px;margin:-6px 0 12px' }, 'Cada vez que alguém do sistema entra numa empresa. A empresa também vê esse registro.'), el('div', { id: 'acessos' })),
           el('section', { class: 'card' }, el('div', { class: 'acoes', style: 'justify-content:space-between;margin-bottom:10px' }, el('h2', { style: 'margin:0' }, 'Quem acessa este painel'),
-            el('div', { class: 'acoes' }, el('button', { class: 'botao sec peq', type: 'button', onclick: trocarMinhaSenha }, 'Trocar minha senha'),
+            el('div', { class: 'acoes' }, el('button', { class: 'botao sec peq', type: 'button', onclick: meuEmail }, 'Meu e-mail'),
+              el('button', { class: 'botao sec peq', type: 'button', onclick: trocarMinhaSenha }, 'Trocar minha senha'),
               el('button', { class: 'botao sec peq', type: 'button', onclick: novoDono }, '+ Adicionar pessoa'))),
             el('div', { id: 'donos' })),
           creditoEl()));
@@ -233,6 +240,7 @@
         { nome: 'obs_interna', rotulo: 'Anotação interna (só você vê)', tipo: 'area', dica: 'Ex.: plano, valor da mensalidade, dia de vencimento.' },
         { nome: 'admin_nome', rotulo: 'Nome do administrador da empresa', obrigatorio: true, max: 80 },
         { nome: 'admin_usuario', rotulo: 'Usuário do administrador', obrigatorio: true, max: 30, valor: 'admin' },
+        { nome: 'admin_email', rotulo: 'E-mail do administrador', tipo: 'email', max: 120, dica: 'Para ele mesmo recuperar a senha. Pode deixar em branco.' },
         { nome: 'admin_senha', rotulo: 'Senha inicial', obrigatorio: true, valor: senha, dica: 'Gerada automaticamente. Peça para ele trocar depois em Colaboradores.' }
       ], async (v) => {
         v.codigo = slug(v.codigo || v.nome_fantasia);
@@ -292,7 +300,7 @@
       let us;
       try { us = await API.req(`/api/super/empresas/${e.id}/usuarios`); } catch (er) { erroGeral(er); return; }
       const lista = el('div', {}, ...us.map(u => el('div', { class: 'lista-item' },
-        el('div', {}, el('b', {}, u.nome), el('small', {}, `${u.login} · ${u.papel === 'admin' ? 'administrador' : 'colaborador'}${u.ativo ? '' : ' · desativado'}`)),
+        el('div', {}, el('b', {}, u.nome), el('small', {}, `${u.login} · ${u.papel === 'admin' ? 'administrador' : 'colaborador'}${u.ativo ? '' : ' · desativado'} · ${u.email || 'sem e-mail'}`)),
         el('button', { class: 'botao sec peq', type: 'button', onclick: async () => {
           const senha = gerarSenha();
           if (!(await confirmar(`Criar uma senha nova para ${u.nome} (${u.login})? A senha atual deixa de funcionar e ele sai do sistema.`, { titulo: 'Redefinir senha', botao: 'Sim, redefinir' }))) return;
@@ -326,7 +334,7 @@
     async function carregarDonos(lista) {
       const d = lista || await API.req('/api/super/admins');
       document.getElementById('donos').replaceChildren(...d.map(x => el('div', { class: 'lista-item' },
-        el('div', {}, el('b', {}, x.nome + (x.id === eu.id ? ' (você)' : '')), el('small', {}, x.usuario + (x.ativo ? '' : ' · sem acesso'))),
+        el('div', {}, el('b', {}, x.nome + (x.id === eu.id ? ' (você)' : '')), el('small', {}, x.usuario + ' · ' + (x.email || 'sem e-mail') + (x.ativo ? '' : ' · sem acesso'))),
         x.id === eu.id ? null : el('button', { class: 'botao sec peq', type: 'button', onclick: async () => {
           if (x.ativo && !(await confirmar(`Tirar o acesso de ${x.nome} ao painel do sistema?`, { titulo: 'Tirar acesso', botao: 'Sim, tirar', perigo: true }))) return;
           try { carregarDonos(await API.req('/api/super/admins/' + x.id, { metodo: 'PUT', corpo: { ativo: !x.ativo } })); } catch (er) { erroGeral(er); }
@@ -337,10 +345,18 @@
       const lista = await formularioAteDarCerto('Adicionar pessoa ao painel do sistema', [
         { nome: 'nome', rotulo: 'Nome', obrigatorio: true, max: 80 },
         { nome: 'usuario', rotulo: 'Usuário', obrigatorio: true, max: 30 },
+        { nome: 'email', rotulo: 'E-mail (para recuperar a senha)', tipo: 'email', max: 120 },
         { nome: 'senha', rotulo: 'Senha inicial', obrigatorio: true, valor: gerarSenha() }
       ], (v) => API.req('/api/super/admins', { metodo: 'POST', corpo: v }), { botao: 'Adicionar',
         texto: 'Essa pessoa vai poder criar e bloquear empresas, redefinir senhas e entrar como suporte. Só adicione quem você confia.' });
       if (lista) carregarDonos(lista);
+    }
+
+    async function meuEmail() {
+      const lista = await formularioAteDarCerto('Meu e-mail', [
+        { nome: 'email', rotulo: 'E-mail para recuperar a senha deste painel', tipo: 'email', valor: eu.email || '', max: 120 }
+      ], (v) => API.req('/api/super/admins/' + eu.id, { metodo: 'PUT', corpo: v }));
+      if (lista) { eu = await API.req('/api/super/me'); carregarDonos(lista); mostrarMsg(document.getElementById('msg'), 'E-mail salvo.', 'ok'); }
     }
 
     async function trocarMinhaSenha() {

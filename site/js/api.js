@@ -34,7 +34,7 @@ const API = {
       location.href = 'admin.html';
       throw new Error(dados.erro || 'Sessão expirada.');
     }
-    if (!ehSuper && caminho.indexOf('/api/publico/') !== 0 && caminho !== '/api/login' && (r.status === 401 || r.status === 423)) {
+    if (!ehSuper && caminho.indexOf('/api/publico/') !== 0 && caminho.indexOf('/api/senha/') !== 0 && caminho !== '/api/login' && (r.status === 401 || r.status === 423)) {
       API.salvarToken(null);
       try { sessionStorage.setItem('ae_aviso', dados.erro || 'Sessão expirada. Entre de novo.'); } catch { /* ok */ }
       location.href = 'index.html';

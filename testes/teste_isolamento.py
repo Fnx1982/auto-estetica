@@ -133,7 +133,7 @@ checa(st == 200, 'desbloqueio libera a B')
 
 # 9. redefinir senha pelo dono
 admB = req('GET', f'/api/super/empresas/{emp_b}/usuarios', token=S)[1][0]
-checa(set(admB.keys()) == {'id', 'nome', 'login', 'papel', 'ativo'}, 'painel do dono vê só dados básicos dos usuários')
+checa(set(admB.keys()) == {'id', 'nome', 'login', 'email', 'papel', 'ativo'}, 'painel do dono vê só dados básicos dos usuários')
 st, _, _ = req('POST', f'/api/super/empresas/{emp_b}/senha', {'usuario_id': 1, 'senha': 'roubada123'}, S)
 checa(st == 404, 'dono não redefine senha de usuário de outra empresa por engano (id da A na B)')
 req('POST', f'/api/super/empresas/{emp_b}/senha', {'usuario_id': admB['id'], 'senha': 'novaSenha99'}, S)

@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="referrer" content="no-referrer">
+  <title>Criar senha nova</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap">
+  <link rel="stylesheet" href="css/estilo.css">
+</head>
+<body>
+  <div class="tela-login">
+    <div class="caixa-login">
+      <h1 id="titulo">Criar senha nova</h1>
+      <div id="conteudo" class="card"><div class="vazio">Conferindo o link...</div></div>
+      <div id="credito" style="margin-top:12px"></div>
+    </div>
+  </div>
+  <script src="js/config.js"></script>
+  <script src="js/api.js"></script>
+  <script>
+    const token = param('t') || '';
+    // tira o token da barra de endereço (não fica no histórico nem em print de tela)
+    history.replaceState(null, '', 'redefinir.html');
+    const caixa = document.getElementById('conteudo');
+    document.getElementById('credito').append(creditoEl());
+
+    function erroLink(texto) {
+      caixa.replaceChildren(el('div', { class: 'msg erro' }, texto),
+        el('p', { class: 'dica', style: 'margin:12px 0 0' }, 'Volte para a tela de login e clique em "Esqueci minha senha" para receber outro link.'),
+        el('a', { class: 'botao sec', href: 'index.html', style: 'margin-top:12px;text-decoration:none' }, 'Ir para o login'));
+    }
+
+    (async () => {
+      if (!/^[a-f0-9]{48}$/.test(token)) return erroLink('Link inválido.');
+      let info;
+      try { info = await API.req('/api/senha/token/' + token); } catch (e) { return erroLink(e.message); }
+      const s1 = el('input', { type: 'password', autocomplete: 'new-password', minlength: 8, required: true });
+      const s2 = el('input', { type: 'password', autocomplete: 'new-password', minlength: 8, required: true });
+      const m = el('div', { class: 'msg' });
+      const f = el('form', { style: 'display:flex;flex-direction:column;gap:14px' },
+        el('p', { style: 'margin:0' }, `Olá, ${info.nome}! Escolha a sua senha nova.`),
+        el('label', {}, 'Senha nova', s1, el('span', { class: 'dica' }, 'Mínimo de 8 caracteres')),
+        el('label', {}, 'Repita a senha', s2), m,
+        el('button', { class: 'botao', type: 'submit' }, 'Salvar senha nova'));
+      f.addEventListener('submit', async (ev) => {
+        ev.preventDefault(); limparMsg(m);
+        if (s1.value !== s2.value) return mostrarMsg(m, 'As duas senhas não são iguais.');
+        const btn = f.querySelector('button'); btn.disabled = true;
+        try {
+          const r = await API.req('/api/senha/redefinir', { metodo: 'POST', corpo: { token, senha: s1.value } });
+          if (info.codigo) API.salvarCodigo(info.codigo);
+          caixa.replaceChildren(el('div', { class: 'msg ok' }, 'Senha alterada! Entre com a senha nova.'),
+            el('a', { class: 'botao', href: r.destino, style: 'margin-top:12px;text-decoration:none' }, 'Ir para o login'));
+        } catch (e) { mostrarMsg(m, e.message); btn.disabled = false; }
+      });
+      caixa.replaceChildren(f); s1.focus();
+    })();
+  </script>
+</body>
+</html>

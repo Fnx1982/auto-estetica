@@ -6,8 +6,10 @@
 //   DB        -> banco D1 "auto-estetica-db"            (obrigatório)
 //   ARQUIVOS  -> bucket R2 "auto-estetica-arquivos"     (logo, fotos, comprovantes)
 // Variáveis (Settings > Variables and Secrets):
-//   ALLOWED_ORIGIN    -> endereço do site (ex.: https://auto-estetica.pages.dev)
+//   ALLOWED_ORIGIN    -> endereço(s) do site, separados por vírgula (ex.: https://estetica.fnxholding.com,https://auto-estetica.pages.dev)
 //   CHAVE_INSTALACAO  -> (Secret) senha usada só para criar o primeiro dono do sistema
+//   RESEND_API_KEY    -> (Secret) chave do Resend, para o "Esqueci minha senha"
+//   EMAIL_REMETENTE   -> endereço que envia os e-mails (ex.: nao-responda@avisos.fnxholding.com)
 // ============================================================
 
 const MAX_TENTATIVAS = 5;      // erros de senha antes de bloquear
@@ -16,6 +18,8 @@ const SESSAO_DIAS = 7;         // validade do login
 const SUPORTE_HORAS = 2;       // validade do acesso de suporte
 const LOGO_MAX_BYTES = 2 * 1024 * 1024;
 const PBKDF2_ITER = 100000;    // máximo aceito pelo Workers
+const LINK_SENHA_MIN = 30;     // validade do link de redefinir senha
+const LINKS_SENHA_POR_HORA = 3; // pedidos por usuário por hora
 
 const CAMPOS_EMPRESA = [
   'nome_fantasia', 'razao_social', 'documento', 'inscricao_municipal', 'whatsapp',
@@ -23,13 +27,13 @@ const CAMPOS_EMPRESA = [
 ];
 
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     const cors = corsHeaders(req, env);
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
     let res;
     try {
       if (!env.DB) throw erro(500, 'Banco D1 não vinculado ao Worker (binding DB).');
-      res = await rotear(req, env);
+      res = await rotear(req, env, ctx);
     } catch (e) {
       if (e && e.status) {
         res = json({ erro: e.message, codigo: e.codigo || undefined, historico: e.historico || undefined }, e.status);
@@ -55,7 +59,7 @@ function comEmpresa(env, empresaId) {
 }
 
 // ---------------- Rotas ----------------
-async function rotear(req, env) {
+async function rotear(req, env, ctx) {
   const url = new URL(req.url);
   const p = url.pathname.replace(/\/+$/, '') || '/';
   const m = req.method;
@@ -63,6 +67,13 @@ async function rotear(req, env) {
   if (p === '/api/status' && m === 'GET') return status(env, url.searchParams.get('e'));
   if (p === '/api/login' && m === 'POST') return login(req, env);
   if (p.startsWith('/api/arquivos/') && m === 'GET') return arquivo(p, env);
+
+  // Esqueci minha senha (público)
+  if (p === '/api/senha/esqueci' && m === 'POST') return esqueciSenha(req, env, ctx, 'usuario');
+  if (p === '/api/super/esqueci' && m === 'POST') return esqueciSenha(req, env, ctx, 'super');
+  const ts = p.match(/^\/api\/senha\/token\/([a-f0-9]{48})$/);
+  if (ts && m === 'GET') return conferirLinkSenha(env, ts[1]);
+  if (p === '/api/senha/redefinir' && m === 'POST') return redefinirSenha(req, env);
 
   // Painel do dono do sistema
   if (p.startsWith('/api/super/')) return rotasSuper(req, env, p, m);
@@ -290,7 +301,7 @@ async function acessosDaEmpresa(env) {
 
 // ---------------- Usuários da empresa ----------------
 async function listarUsuarios(env) {
-  const r = await env.DB.prepare(`SELECT id, nome, login AS usuario, papel, ativo, criado_em, salario, comissao_tipo, comissao_valor
+  const r = await env.DB.prepare(`SELECT id, nome, login AS usuario, email, papel, ativo, criado_em, salario, comissao_tipo, comissao_valor
     FROM usuarios WHERE empresa_id = ? AND excluido = 0 ORDER BY ativo DESC, nome`).bind(env.E).all();
   return json(r.results);
 }
@@ -302,15 +313,15 @@ async function criarUsuario(req, env) {
   validarSenha(b.senha);
   const papel = b.papel === 'admin' ? 'admin' : 'colaborador';
   const pg = dadosPagamento(b);
-  await inserirUsuario(env, { nome, login, senha: b.senha, papel, ...pg });
+  await inserirUsuario(env, { nome, login, senha: b.senha, papel, email: validarEmail(b.email), ...pg });
   return listarUsuarios(env);
 }
 
 async function inserirUsuario(env, u) {
   try {
-    const r = await env.DB.prepare(`INSERT INTO usuarios (empresa_id, nome, usuario, login, senha_hash, papel, salario, comissao_tipo, comissao_valor)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .bind(env.E, u.nome, `${env.E}:${u.login}`, u.login, await gerarHash(u.senha), u.papel, u.salario || 0, u.comissao_tipo || 'percentual', u.comissao_valor || 0).run();
+    const r = await env.DB.prepare(`INSERT INTO usuarios (empresa_id, nome, usuario, login, email, senha_hash, papel, salario, comissao_tipo, comissao_valor)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(env.E, u.nome, `${env.E}:${u.login}`, u.login, u.email || null, await gerarHash(u.senha), u.papel, u.salario || 0, u.comissao_tipo || 'percentual', u.comissao_valor || 0).run();
     return r.meta.last_row_id;
   } catch (e) {
     if (String(e.message).includes('UNIQUE')) throw erro(409, 'Já existe alguém com esse usuário nesta empresa.');
@@ -327,6 +338,7 @@ async function editarUsuario(req, env, eu, id) {
   const sets = [], vals = [];
   let derrubarSessoes = false;
   if ('nome' in b) { sets.push('nome = ?'); vals.push(texto(b.nome, 80, 'Nome')); }
+  if ('email' in b) { sets.push('email = ?'); vals.push(validarEmail(b.email)); }
   if ('papel' in b) {
     const papel = b.papel === 'admin' ? 'admin' : 'colaborador';
     if (proprio && papel !== 'admin') throw erro(400, 'Você não pode tirar o seu próprio acesso de administrador.');
@@ -399,7 +411,7 @@ async function rotasSuper(req, env, p, m) {
 
   const sa = await autenticarSuper(req, env);
   let x;
-  if (p === '/api/super/me' && m === 'GET') return json({ id: sa.id, nome: sa.nome, usuario: sa.usuario });
+  if (p === '/api/super/me' && m === 'GET') return json({ id: sa.id, nome: sa.nome, usuario: sa.usuario, email: sa.email });
   if (p === '/api/super/logout' && m === 'POST') {
     await env.DB.prepare('DELETE FROM sessoes_super WHERE token_hash = ?').bind(sa.token_hash).run();
     return json({ ok: true });
@@ -465,7 +477,7 @@ async function autenticarSuper(req, env) {
   const token = tokenDoCabecalho(req);
   if (!token) throw erro(401, 'Faça login no painel do sistema.');
   const th = await sha256hex(token);
-  const s = await env.DB.prepare(`SELECT sa.id, sa.nome, sa.usuario, sa.ativo, ss.expira_em FROM sessoes_super ss JOIN superadmins sa ON sa.id = ss.super_id
+  const s = await env.DB.prepare(`SELECT sa.id, sa.nome, sa.usuario, sa.email, sa.ativo, ss.expira_em FROM sessoes_super ss JOIN superadmins sa ON sa.id = ss.super_id
     WHERE ss.token_hash = ? /*todas-empresas*/`).bind(th).first();
   if (!s || s.expira_em < Date.now() || !s.ativo) throw erro(401, 'Sessão expirada. Faça login no painel do sistema.');
   return { ...s, token_hash: th };
@@ -495,6 +507,7 @@ async function superCriarEmpresa(req, env) {
   const adminNome = texto(b.admin_nome, 80, 'Nome do administrador');
   const login = validarUsuario(b.admin_usuario);
   validarSenha(b.admin_senha);
+  const adminEmail = validarEmail(b.admin_email);
   let id;
   try {
     const r = await env.DB.prepare(`INSERT INTO empresa (codigo, nome_fantasia, responsavel, contato, obs_interna) VALUES (?, ?, ?, ?, ?) /*todas-empresas*/`)
@@ -508,7 +521,7 @@ async function superCriarEmpresa(req, env) {
   const envE = comEmpresa(env, id);
   try {
     await env.DB.prepare('INSERT INTO config (empresa_id) VALUES (?)').bind(id).run();
-    await inserirUsuario(envE, { nome: adminNome, login, senha: b.admin_senha, papel: 'admin' });
+    await inserirUsuario(envE, { nome: adminNome, login, senha: b.admin_senha, papel: 'admin', email: adminEmail });
   } catch (e) {
     // desfaz a empresa pela metade
     await env.DB.batch([
@@ -609,7 +622,7 @@ async function superExcluirEmpresa(req, env, sa, id) {
 }
 
 async function superUsuariosEmpresa(env, id) {
-  const r = await env.DB.prepare(`SELECT id, nome, login, papel, ativo FROM usuarios WHERE empresa_id = ? AND excluido = 0 ORDER BY papel, nome`).bind(id).all();
+  const r = await env.DB.prepare(`SELECT id, nome, login, email, papel, ativo FROM usuarios WHERE empresa_id = ? AND excluido = 0 ORDER BY papel, nome`).bind(id).all();
   return json(r.results);
 }
 
@@ -645,7 +658,7 @@ async function superSuporte(req, env, sa, empresaId) {
 }
 
 async function superListarAdmins(env) {
-  const r = await env.DB.prepare('SELECT id, nome, usuario, ativo, criado_em FROM superadmins ORDER BY nome /*todas-empresas*/').all();
+  const r = await env.DB.prepare('SELECT id, nome, usuario, email, ativo, criado_em FROM superadmins ORDER BY nome /*todas-empresas*/').all();
   return json(r.results);
 }
 
@@ -655,7 +668,7 @@ async function superCriarAdmin(req, env) {
   const usuario = validarUsuario(b.usuario);
   validarSenha(b.senha);
   try {
-    await env.DB.prepare('INSERT INTO superadmins (nome, usuario, senha_hash) VALUES (?, ?, ?) /*todas-empresas*/').bind(nome, usuario, await gerarHash(b.senha)).run();
+    await env.DB.prepare('INSERT INTO superadmins (nome, usuario, email, senha_hash) VALUES (?, ?, ?, ?) /*todas-empresas*/').bind(nome, usuario, validarEmail(b.email), await gerarHash(b.senha)).run();
   } catch (e) {
     if (String(e.message).includes('UNIQUE')) throw erro(409, 'Já existe alguém com esse usuário.');
     throw e;
@@ -671,6 +684,7 @@ async function superEditarAdmin(req, env, sa, id) {
     sets.push('ativo = ?'); vals.push(b.ativo ? 1 : 0);
   }
   if (b.senha) { validarSenha(b.senha); sets.push('senha_hash = ?'); vals.push(await gerarHash(b.senha)); }
+  if ('email' in b) { sets.push('email = ?'); vals.push(validarEmail(b.email)); }
   if (!sets.length) throw erro(400, 'Nada para salvar.');
   const ops = [env.DB.prepare(`UPDATE superadmins SET ${sets.join(', ')} WHERE id = ? /*todas-empresas*/`).bind(...vals, id)];
   if (('ativo' in b && !b.ativo) || (b.senha && id !== sa.id)) ops.push(env.DB.prepare('DELETE FROM sessoes_super WHERE super_id = ?').bind(id));
@@ -1068,12 +1082,13 @@ async function criarOrdem(req, env, eu) {
     eu.id
   ).run();
   const ordemId = r.meta.last_row_id;
-  const avarias = Array.isArray(b.avarias) ? b.avarias.slice(0, 60) : [];
+  // um lote só (o plano grátis do D1 aceita poucas consultas por requisição)
+  const avarias = Array.isArray(b.avarias) ? b.avarias.slice(0, 80) : [];
   const criadas = [];
-  for (const a of avarias) {
-    const ra = await env.DB.prepare('INSERT INTO avarias (empresa_id, ordem_id, peca, descricao) VALUES (?, ?, ?, ?)')
-      .bind(env.E, ordemId, texto(a.peca, 60, 'Peça'), String(a.descricao || '').trim().slice(0, 200) || null).run();
-    criadas.push({ ref: a.ref ?? null, id: ra.meta.last_row_id });
+  if (avarias.length) {
+    const res = await env.DB.batch(avarias.map(a => env.DB.prepare('INSERT INTO avarias (empresa_id, ordem_id, peca, descricao) VALUES (?, ?, ?, ?)')
+      .bind(env.E, ordemId, texto(a.peca, 60, 'Peça'), String(a.descricao || '').trim().slice(0, 200) || null)));
+    avarias.forEach((a, i) => criadas.push({ ref: a.ref ?? null, id: res[i].meta.last_row_id }));
   }
   return json({ ordem: await detalheOrdem(env, ordemId), avarias_criadas: criadas }, 201);
 }
@@ -2126,6 +2141,116 @@ async function anonimizarCliente(env, id) {
   return json({ ok: true, nome: novo });
 }
 
+
+// ============================================================
+// ESQUECI MINHA SENHA (e-mail pelo Resend)
+// - resposta sempre igual, exista ou não o usuário (não dá para descobrir quem tem conta)
+// - link de uso único, vale 30 minutos; no banco fica só o hash do token
+// ============================================================
+function origemDoSite(req, env) {
+  const permitidas = String(env.ALLOWED_ORIGIN || '').split(',').map(x => x.trim()).filter(Boolean);
+  const o = req.headers.get('Origin') || '';
+  return permitidas.includes(o) ? o : (permitidas[0] || o);
+}
+
+async function esqueciSenha(req, env, ctx, tipo) {
+  const b = await corpo(req);
+  const resposta = json({ ok: true, mensagem: 'Se o usuário existir e tiver e-mail cadastrado, enviamos um link para redefinir a senha. Ele vale 30 minutos.' });
+  const usuario = String(b.usuario || '').trim().toLowerCase();
+  if (!usuario) throw erro(400, 'Informe o usuário.');
+  let alvo = null, empresaNome = 'Painel do sistema';
+  if (tipo === 'super') {
+    alvo = await env.DB.prepare('SELECT id, nome, email, ativo FROM superadmins WHERE usuario = ? /*todas-empresas*/').bind(usuario).first();
+  } else {
+    const codigo = normalizarCodigo(b.codigo);
+    const emp = await env.DB.prepare('SELECT id, nome_fantasia, status FROM empresa WHERE codigo = ? /*todas-empresas: recuperar senha*/').bind(codigo).first();
+    if (emp && emp.status === 'ativa') {
+      alvo = await env.DB.prepare('SELECT id, nome, email, ativo FROM usuarios WHERE usuario = ? AND empresa_id = ? AND excluido = 0').bind(`${emp.id}:${usuario}`, emp.id).first();
+      empresaNome = emp.nome_fantasia;
+    }
+  }
+  if (!alvo || !alvo.ativo || !alvo.email) return resposta;
+
+  const agora = Date.now();
+  const recentes = await env.DB.prepare('SELECT COUNT(*) AS n FROM redefinicoes_senha WHERE tipo = ? AND alvo_id = ? AND criado_em > ?').bind(tipo, alvo.id, agora - 3600000).first();
+  if (recentes.n >= LINKS_SENHA_POR_HORA) return resposta;
+
+  const token = tokenAleatorio().slice(0, 48);
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM redefinicoes_senha WHERE expira_em < ?').bind(agora - 86400000),
+    env.DB.prepare('INSERT INTO redefinicoes_senha (token_hash, tipo, alvo_id, expira_em, criado_em) VALUES (?, ?, ?, ?, ?)')
+      .bind(await sha256hex(token), tipo, alvo.id, agora + LINK_SENHA_MIN * 60000, agora)
+  ]);
+  const link = `${origemDoSite(req, env)}/redefinir.html?t=${token}`;
+  const envio = enviarEmailSenha(env, { para: alvo.email, nome: alvo.nome, empresa: empresaNome, link });
+  // envia em segundo plano: a resposta sai no mesmo tempo, com ou sem usuário
+  if (ctx && ctx.waitUntil) ctx.waitUntil(envio.catch(e => console.error('Resend', e))); else await envio.catch(e => console.error('Resend', e));
+  return resposta;
+}
+
+async function enviarEmailSenha(env, { para, nome, empresa, link }) {
+  if (!env.RESEND_API_KEY || !env.EMAIL_REMETENTE) throw new Error('RESEND_API_KEY ou EMAIL_REMETENTE não configurados no Worker.');
+  const esc = (t) => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const remetente = `${String(empresa).replace(/[<>"\r\n]/g, '').slice(0, 60)} <${env.EMAIL_REMETENTE}>`;
+  const primeiro = String(nome).split(' ')[0];
+  const html = `<div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;color:#14161B">
+    <h2 style="margin:0 0 12px">Redefinir sua senha</h2>
+    <p>Olá, ${esc(primeiro)}! Recebemos um pedido para redefinir a sua senha em <b>${esc(empresa)}</b>.</p>
+    <p style="margin:24px 0"><a href="${esc(link)}" style="background:#0EA5E9;color:#fff;padding:12px 20px;border-radius:10px;text-decoration:none;font-weight:bold">Criar senha nova</a></p>
+    <p style="font-size:13px;color:#5B6270">O link vale ${LINK_SENHA_MIN} minutos e só pode ser usado uma vez. Se não foi você que pediu, ignore este e-mail: a sua senha continua a mesma.</p>
+    <p style="font-size:12px;color:#8A92A3;word-break:break-all">Se o botão não abrir, copie este endereço: ${esc(link)}</p></div>`;
+  const texto = `Olá, ${primeiro}! Recebemos um pedido para redefinir a sua senha em ${empresa}.\n\nCrie a senha nova neste link (vale ${LINK_SENHA_MIN} minutos e só funciona uma vez):\n${link}\n\nSe não foi você que pediu, ignore este e-mail.`;
+  const r = await fetch(env.RESEND_URL || 'https://api.resend.com/emails', { // RESEND_URL só existe nos testes locais
+    method: 'POST',
+    headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ from: remetente, to: [para], subject: `Redefinir senha · ${String(empresa).slice(0, 60)}`, html, text: texto })
+  });
+  if (!r.ok) throw new Error(`Resend respondeu ${r.status}: ${(await r.text()).slice(0, 300)}`);
+}
+
+async function linkValido(env, token) {
+  const l = await env.DB.prepare('SELECT * FROM redefinicoes_senha WHERE token_hash = ?').bind(await sha256hex(token)).first();
+  if (!l || l.usado_em || l.expira_em < Date.now()) throw erro(410, 'Este link expirou ou já foi usado. Peça um novo em "Esqueci minha senha".');
+  return l;
+}
+
+async function conferirLinkSenha(env, token) {
+  const l = await linkValido(env, token);
+  const alvo = l.tipo === 'super'
+    ? await env.DB.prepare('SELECT nome FROM superadmins WHERE id = ? /*todas-empresas: o token define*/').bind(l.alvo_id).first()
+    : await env.DB.prepare('SELECT u.nome, e.codigo FROM usuarios u JOIN empresa e ON e.id = u.empresa_id WHERE u.id = ? /*todas-empresas: o token define*/').bind(l.alvo_id).first();
+  if (!alvo) throw erro(410, 'Este link não vale mais.');
+  return json({ ok: true, tipo: l.tipo, nome: String(alvo.nome).split(' ')[0], codigo: alvo.codigo || null });
+}
+
+async function redefinirSenha(req, env) {
+  const b = await corpo(req);
+  const token = String(b.token || '');
+  if (!/^[a-f0-9]{48}$/.test(token)) throw erro(400, 'Link inválido.');
+  validarSenha(b.senha);
+  const l = await linkValido(env, token);
+  const hash = await gerarHash(b.senha);
+  const ops = [env.DB.prepare('UPDATE redefinicoes_senha SET usado_em = ? WHERE token_hash = ? AND usado_em IS NULL').bind(Date.now(), l.token_hash)];
+  let destino = 'admin.html';
+  if (l.tipo === 'super') {
+    const s = await env.DB.prepare('SELECT usuario FROM superadmins WHERE id = ? /*todas-empresas: o token define*/').bind(l.alvo_id).first();
+    if (!s) throw erro(410, 'Este link não vale mais.');
+    ops.push(env.DB.prepare('UPDATE superadmins SET senha_hash = ? WHERE id = ? /*todas-empresas: o token define*/').bind(hash, l.alvo_id),
+      env.DB.prepare('DELETE FROM sessoes_super WHERE super_id = ?').bind(l.alvo_id),
+      env.DB.prepare('DELETE FROM tentativas_login WHERE usuario = ?').bind(`#super:${s.usuario}`));
+  } else {
+    const u = await env.DB.prepare('SELECT u.id, u.empresa_id, u.login, e.codigo FROM usuarios u JOIN empresa e ON e.id = u.empresa_id WHERE u.id = ? /*todas-empresas: o token define*/').bind(l.alvo_id).first();
+    if (!u) throw erro(410, 'Este link não vale mais.');
+    ops.push(env.DB.prepare('UPDATE usuarios SET senha_hash = ? WHERE id = ? AND empresa_id = ?').bind(hash, u.id, u.empresa_id),
+      env.DB.prepare('DELETE FROM sessoes WHERE usuario_id = ?').bind(u.id),
+      env.DB.prepare('DELETE FROM tentativas_login WHERE usuario = ?').bind(`${u.codigo}:${u.login}`));
+    destino = `index.html?e=${encodeURIComponent(u.codigo)}`;
+  }
+  const r = await env.DB.batch(ops);
+  if (!r[0].meta.changes) throw erro(410, 'Este link já foi usado.');
+  return json({ ok: true, destino });
+}
+
 // ---------------- Senhas e tokens ----------------
 async function gerarHash(senha) {
   const salt = crypto.getRandomValues(new Uint8Array(16));
@@ -2169,6 +2294,13 @@ function validarUsuario(v) {
   const u = String(v || '').trim().toLowerCase();
   if (!/^[a-z0-9._-]{3,30}$/.test(u)) throw erro(400, 'Usuário deve ter 3 a 30 caracteres: letras, números, ponto, hífen ou _.');
   return u;
+}
+
+function validarEmail(v) {
+  const e = String(v || '').trim().toLowerCase();
+  if (!e) return null;
+  if (e.length > 120 || !/^[^\s@<>"']+@[^\s@<>"']+\.[a-z]{2,}$/.test(e)) throw erro(400, 'E-mail inválido.');
+  return e;
 }
 
 function validarSenha(v) {
